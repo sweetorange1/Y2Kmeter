@@ -31,6 +31,45 @@ juce::Colour rampAccent (y2k::palette::PaletteId id, float position, float contr
     const auto colour = y2k::palette::samplePalette (id,position,light);
     return PinkXP::Craft::readableAccentOn (colour,surface,contrast);
 }
+
+// The cached plate, live drawing and toy hits all use the same slots.
+juce::Rectangle<int> meterColumn (juce::Rectangle<int> area, int count, int index)
+{
+    const int stride = area.getWidth() / count;
+    const int gap = stride < 2 ? 0 : juce::jlimit (1, 4, stride / 4);
+    const int width = (area.getWidth() - (count - 1) * gap) / count;
+    const int label = width >= 6 && area.getHeight() >= 32 ? 14 : 0;
+    return { area.getX() + index * (width + gap), area.getY(), width, area.getHeight() - label };
+}
+
+juce::Rectangle<int> meterInner (juce::Rectangle<int> column)
+{
+    return column.reduced (juce::jmin (3, column.getWidth() / 4), juce::jmin (3, column.getHeight() / 4));
+}
+
+bool compactDigits (juce::Rectangle<int> area, int count)
+{
+    return area.getWidth() < 44 || area.getHeight() < 16 + count * 20;
+}
+
+juce::Rectangle<int> drCell (juce::Rectangle<int> area, int count, int slot)
+{
+    const int stride = area.getHeight() / count;
+    const int gap = juce::jmin (3, stride / 12);
+    const int y = area.getY() + stride * slot;
+    return { area.getX(), y, area.getWidth(), slot + 1 == count ? area.getBottom() - y : stride - gap };
+}
+
+juce::Rectangle<int> crestInner (juce::Rectangle<int> area)
+{
+    return area.reduced (juce::jmin (6, area.getWidth() / 8), juce::jmin (5, area.getHeight() / 8));
+}
+
+juce::Rectangle<int> crestPlot (juce::Rectangle<int> area)
+{
+    const auto inner = crestInner (area);
+    return inner.getWidth() >= 32 && inner.getHeight() >= 26 ? inner.withTrimmedTop (14) : inner;
+}
 }
 
 struct DynamicsModule::BandState
@@ -591,6 +630,16 @@ void DynamicsModule::layoutContent(juce::Rectangle<int> contentBounds)
     }
 
     const int cw    = content.getWidth();
+    if (cw < 184 && content.getHeight() > cw && content.getHeight() >= n * 44)
+    {
+        auto remaining = content;
+        const int stride = remaining.getHeight() / n;
+        if (hasM) areaMeters = remaining.removeFromTop (stride).withTrimmedBottom (4);
+        if (hasD) areaDr = hasH ? remaining.removeFromTop (stride).withTrimmedBottom (4) : remaining;
+        if (hasH) areaCrest = remaining;
+        return;
+    }
+
     const int gap   = (cw >= n * 24) ? 6 : (cw >= n * 10 ? 2 : 0);
     const int avail = juce::jmax (n, cw - gap * (n - 1));
 
@@ -721,16 +770,11 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
             const int barCount = items.barCount();
             if (barCount <= 0 || areaMeters.isEmpty())
                 return;
-            constexpr int gap = 4;
-            constexpr int labelH = 14;
-            const auto barRow = areaMeters.withTrimmedBottom (labelH);
-            const int barW = juce::jmax (8, (barRow.getWidth() - gap * (barCount - 1)) / barCount);
-            int idx = juce::jlimit (0, barCount - 1,
-                (int) std::floor ((hit.pos.x - (float) barRow.getX()) / (float) (barW + gap)));
-            const juce::Rectangle<float> barRect ((float) (barRow.getX() + idx * (barW + gap)),
-                                                  (float) barRow.getY(),
-                                                  (float) barW,
-                                                  (float) barRow.getHeight());
+            int idx = 0;
+            while (idx + 1 < barCount && hit.pos.x >= (float) meterColumn (areaMeters, barCount, idx + 1).getX())
+                ++idx;
+            const auto barRect = meterColumn (areaMeters, barCount, idx).toFloat();
+            if (barRect.isEmpty()) return;
             const bool isRmsBar = items.rms && (! items.peak || idx >= 2);
             const auto col = useSpectralRamp (colorMode)
                 ? rampAccent (colorMode,isRmsBar ? .51f : .84f,3.f)
@@ -755,21 +799,14 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
                 }
                 cell = cell.reduced (1);
             }
-            else if (readoutStyle == ReadoutStyle::barReadout)
+            else if (readoutStyle == ReadoutStyle::barReadout || compactDigits (areaDr, n))
             {
-                auto a = areaDr;
-                const int h = juce::jmax (44, a.getHeight() / n - 3);
-                for (int slot = 0; slot < n; ++slot)
-                {
-                    const bool last = (slot == n - 1);
-                    auto c = last ? a : a.removeFromTop (h);
-                    if (! last) a.removeFromTop (3);
-                    if (c.contains (hit.pos.toInt()) || last) { cell = c; break; }
-                }
+                const int stride = juce::jmax (1, areaDr.getHeight() / n);
+                cell = drCell (areaDr, n, juce::jlimit (0, n - 1, ((int) hit.pos.y - areaDr.getY()) / stride));
             }
             else
             {
-                const auto inner = areaDr.reduced (6);
+                const auto inner = areaDr.reduced (8);
                 const int rowH = juce::jmax (1, inner.getHeight() / n);
                 const int slot = juce::jlimit (0, n - 1, (int) ((hit.pos.y - (float) inner.getY()) / (float) rowH));
                 cell = { inner.getX(), inner.getY() + slot * rowH, inner.getWidth(), rowH };
@@ -780,8 +817,7 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         default:
         {
             // 采样当前 Crest 历史折线（与 drawCrestBand 同口径）供双荧光光珠冲浪
-            const auto inner = areaCrest.reduced (4);
-            const auto plot  = inner.withTrimmedTop (14);
+            const auto plot = crestPlot (areaCrest);
             if (plot.getWidth() < 8 || plot.getHeight() < 8)
                 return;
 
@@ -851,6 +887,7 @@ void DynamicsModule::invalidateStaticLayer() noexcept
 static void drawMeterLabel (juce::Graphics& g, const juce::String& label,
                             juce::Rectangle<int> bounds, juce::Colour ink)
 {
+    if (bounds.isEmpty()) return;
     // Narrow columns use PL, PR, RL and RR to preserve both meter type and channel.
     const bool tight = bounds.getWidth() < PinkXP::ui (26);
     const auto display = tight ? label.substring (0, 1) + label.getLastCharacters (1) : label;
@@ -951,21 +988,19 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
 
             if (barCount > 0)
             {
-                const int gap    = 4;
-                const int labelH = 14;
-                auto barRow      = areaMeters.withTrimmedBottom (labelH);
-                const int barW   = juce::jmax (8, (barRow.getWidth() - gap * (barCount - 1)) / barCount);
+                juce::Graphics::ScopedSaveState clip (sg);
+                sg.reduceClipRegion (areaMeters);
                 const auto labelInk = PinkXP::readableInkOn (PinkXP::content);
 
                 for (int i = 0; i < barCount; ++i)
                 {
-                    const juce::Rectangle<int> r (barRow.getX() + i * (barW + gap),
-                                                  barRow.getY(), barW, barRow.getHeight());
+                    const auto r = meterColumn (areaMeters, barCount, i);
+                    if (r.isEmpty()) continue;
                     PinkXP::Craft::drawPanelWell (sg, r, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
-                    auto inner = r.reduced (3);
+                    auto inner = meterInner (r);
                     if (inner.getWidth() > 0 && inner.getHeight() > 0)
                     {
-                        const int cellH   = 4;
+                        const int cellH   = juce::jmin (4, inner.getHeight());
                         const int cellGap = (tokens.defaultCellGapPx > 1 && inner.getHeight() >= 64) ? tokens.defaultCellGapPx : 1;
                         const int step    = cellH + cellGap;
                         const int rows    = juce::jmax (1, (inner.getHeight() + cellGap) / step);
@@ -980,13 +1015,14 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
                     }
 
                     drawMeterLabel (sg, bars[i]->label,
-                                    { r.getX(), areaMeters.getBottom() - labelH, r.getWidth(), labelH }, labelInk);
+                                    { r.getX(), r.getBottom(), r.getWidth(), areaMeters.getBottom() - r.getBottom() }, labelInk);
                 }
             }
         }
 
         // 2) DR 大数字样式静态部分：卡片外壳 + 分割线 + 标题 + 单位
-        if (readoutStyle == ReadoutStyle::bigDigits && ! areaDr.isEmpty() && items.drCount() > 0)
+        if (readoutStyle == ReadoutStyle::bigDigits && ! areaDr.isEmpty() && items.drCount() > 0
+            && ! compactDigits (areaDr, items.drCount()))
         {
             PinkXP::Craft::drawReadoutCard (sg, areaDr, PinkXP::content);
             auto inner = areaDr.reduced (8);
@@ -1067,13 +1103,13 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
         if (! areaCrest.isEmpty() && items.hist)
         {
             PinkXP::Craft::drawPanelWell (sg, areaCrest, PinkXP::content, PinkXP::WellKind::card);
-            auto inner = areaCrest.reduced (6, 5);
+            const auto inner = crestInner (areaCrest);
             if (inner.getWidth() > 4 && inner.getHeight() > 4)
             {
                 const float titleAlpha = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.72f : 0.90f;
-                drawDrLabel (sg, "CREST HISTORY", inner.withHeight (12), PinkXP::ink.withAlpha (titleAlpha));
-
-                auto plot = inner.withTrimmedTop (14);
+                const auto plot = crestPlot (areaCrest);
+                if (plot.getY() > inner.getY())
+                    drawDrLabel (sg, "CREST HISTORY", inner.withHeight (12), PinkXP::ink.withAlpha (titleAlpha));
                 if (! plot.isEmpty())
                 {
                     const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
@@ -1412,12 +1448,15 @@ void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
                 g.drawFittedText(names[i],row.removeFromTop(juce::jmin(16,row.getHeight()/3)),juce::Justification::centred,1);
             }
             g.setColour(PinkXP::readableInkOn(PinkXP::content));
-            g.setFont(PinkXP::instrumentFont(juce::jlimit(8.f,30.f,(float)row.getHeight()*.78f)));
-            g.drawFittedText(juce::String(v,1)+" dB",row,juce::Justification::centred,1,.54f);
+            const auto font = PinkXP::instrumentFont(juce::jlimit(8.f,30.f,(float)row.getHeight()*.78f));
+            g.setFont(PinkXP::fitFontToHeight (font, (float) row.getHeight()));
+            g.drawFittedText(juce::String(v,1)+(row.getWidth() >= 32 ? " dB" : ""),row,juce::Justification::centred,1,.54f);
         }
     }
-    else if (readoutStyle == ReadoutStyle::barReadout) drawDrReadouts (g, areaDr);
-    else                                          drawDrBigDigits (g, areaDr, hasStatic);
+    else if (readoutStyle == ReadoutStyle::barReadout || compactDigits (areaDr, items.drCount()))
+        drawDrReadouts (g, areaDr);
+    else
+        drawDrBigDigits (g, areaDr, hasStatic);
     drawCrestBand (g, areaCrest, hasStatic);
 
     // 鼠标悬停标尺（Crest 历史带）
@@ -1457,8 +1496,7 @@ void DynamicsModule::drawHoverRuler(juce::Graphics& g)
         return;
 
     // Crest 历史带内部绘图区（与 drawCrestBand 一致）
-    const auto inner = areaCrest.reduced(4);
-    const auto plot  = inner.withTrimmedTop(14);
+    const auto plot = crestPlot (areaCrest);
     if (plot.isEmpty() || !plot.contains(hoverPos))
         return;
 
@@ -1491,24 +1529,21 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
     if (items.rms)  { bars[barCount] = &bRmsL;  barIsRms[barCount++] = true;  bars[barCount] = &bRmsR;  barIsRms[barCount++] = true;  }
     if (barCount == 0) return;
 
-    const int gap = 4;
-    const int labelH = 14;
-
-    auto barRow = area.withTrimmedBottom(labelH);
-    const int barW = juce::jmax(8, (barRow.getWidth() - gap * (barCount - 1)) / barCount);
+    juce::Graphics::ScopedSaveState clip (g);
+    if (! g.reduceClipRegion (area)) return;
 
     const auto labelInk = PinkXP::isChromaKeySkin()
                               ? PinkXP::ink
                               : PinkXP::readableInkOn (PinkXP::content);
     for (int i = 0; i < barCount; ++i)
     {
-        juce::Rectangle<int> r(barRow.getX() + i * (barW + gap),
-                               barRow.getY(), barW, barRow.getHeight());
+        const auto r = meterColumn (area, barCount, i);
+        if (r.isEmpty()) continue;
         drawSingleBar(g, r, *bars[i], barIsRms[i], hasStaticLayer);
 
         if (! hasStaticLayer)
             drawMeterLabel (g, bars[i]->label,
-                            { r.getX(), area.getBottom() - labelH, r.getWidth(), labelH }, labelInk);
+                            { r.getX(), r.getBottom(), r.getWidth(), area.getBottom() - r.getBottom() }, labelInk);
     }
 }
 
@@ -1517,10 +1552,10 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
     const auto& tokens = PinkXP::getSkinTokens();
     if (! hasStaticLayer)
         PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
-    auto inner = r.reduced(3);
+    auto inner = meterInner (r);
     if (inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
 
-    const int cellH   = 4;
+    const int cellH   = juce::jmin (4, inner.getHeight());
     const int cellGap = (tokens.defaultCellGapPx > 1 && inner.getHeight() >= 64) ? tokens.defaultCellGapPx : 1;
     const int step    = cellH + cellGap;
     const int rows    = juce::jmax(1, (inner.getHeight() + cellGap) / step);
@@ -1802,22 +1837,51 @@ void DynamicsModule::drawDrReadouts(juce::Graphics& g, juce::Rectangle<int> area
 {
     if (area.isEmpty() || items.drCount() == 0) return;
 
-    auto a = area;
     const int n = items.drCount();
-    const int h = juce::jmax(44, a.getHeight() / n - 3);
-    auto drToNorm = [](float d) { return juce::jlimit(0.0f, 1.0f, d / 24.0f); };
+    const bool withBar = readoutStyle == ReadoutStyle::barReadout;
+    const bool fullCards = withBar && area.getHeight() / n >= 47 && area.getWidth() >= PinkXP::ui (86);
 
     static const char* titles[numDrRows] = { "DR SHORT", "DR INTEG", "CREST" };
     int slot = 0;
     for (int r = 0; r < numDrRows; ++r)
     {
         if (! drRowEnabled (r)) continue;
-        const bool last = (slot == n - 1);
-        auto cell = last ? a : a.removeFromTop (h);
-        y2k::meter::drawReadout (g, cell, titles[r], drRowValue (r), "dB", drToNorm (drRowValue (r)),
-                                 flash[r], pulsePhase + 2.0f * (float) slot, colorMode);
-        if (! last) a.removeFromTop (3);
-        ++slot;
+        const float phase = pulsePhase + 2.0f * (float) slot;
+        const auto cell = drCell (area, n, slot++);
+        const float value = drRowValue (r);
+        const float norm = juce::jlimit (0.f, 1.f, value / 24.f);
+        if (fullCards)
+        {
+            y2k::meter::drawReadout (g, cell, titles[r], value, "dB", norm, flash[r], phase, colorMode);
+            continue;
+        }
+
+        // Keep every value visible even when the card's fixed trim would consume a row.
+        juce::Graphics::ScopedSaveState clip (g);
+        if (cell.isEmpty() || ! g.reduceClipRegion (cell)) continue;
+        const bool framed = cell.getHeight() >= 22 && cell.getWidth() >= 32;
+        if (framed) PinkXP::Craft::drawReadoutCard (g, cell, PinkXP::content);
+        auto row = framed ? cell.reduced (3) : cell;
+        if (withBar && row.getWidth() >= 18 && row.getHeight() >= 16)
+            y2k::meter::drawReadoutBar (g, row.removeFromBottom (6), norm, phase, colorMode);
+        else if (withBar && row.getWidth() >= 120 && row.getHeight() >= 6)
+            y2k::meter::drawReadoutBar (g, row.removeFromRight (row.getWidth() / 3), norm, phase, colorMode);
+
+        const auto ink = PinkXP::readableInkOn (PinkXP::content);
+        if (row.getHeight() >= 22 && row.getWidth() >= 30)
+            drawDrLabel (g, titles[r], takeDrLabel (row), ink);
+        else if (row.getWidth() >= 64)
+            drawDrLabel (g, titles[r], row.removeFromLeft (juce::jmin (60, row.getWidth() / 2)), ink);
+        else if (row.getWidth() >= 30)
+            drawDrLabel (g, r == rowShort ? "S" : r == rowInteg ? "I" : "C", row.removeFromLeft (9), ink);
+
+        const auto colour = useSpectralRamp (colorMode) ? rampAccent (colorMode, .73f, 4.5f)
+            : PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+        g.setColour (colour);
+        const float size = juce::jmin (18.f, (float) row.getWidth() * .44f);
+        g.setFont (PinkXP::fitFontToHeight (PinkXP::getAxisFont (size, juce::Font::bold), (float) row.getHeight()));
+        const auto text = juce::String (value, 1) + (row.getWidth() >= 48 ? " dB" : "");
+        g.drawFittedText (text, row, juce::Justification::centred, 1, .46f);
     }
 }
 
@@ -1838,16 +1902,16 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
     {
         PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, PinkXP::WellKind::card);
     }
-    auto inner = area.reduced(6, 5);
+    const auto inner = crestInner (area);
     if (inner.getWidth() <= 4 || inner.getHeight() <= 4) return;
 
-    if (! hasStaticLayer && ! tokens.isChromaKey)
+    const auto plot = crestPlot (area);
+    if (! hasStaticLayer && ! tokens.isChromaKey && plot.getY() > inner.getY())
     {
         const float titleAlpha = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.72f : 0.90f;
         drawDrLabel (g, "CREST HISTORY", inner.withHeight (12), PinkXP::ink.withAlpha (titleAlpha));
     }
 
-    auto plot = inner.withTrimmedTop(14);
     if (plot.isEmpty()) return;
 
     if (! hasStaticLayer)

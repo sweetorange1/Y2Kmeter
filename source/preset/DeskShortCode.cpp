@@ -38,6 +38,19 @@ namespace
     constexpr uint8_t  kFloatingVuBlocks   = 0x20;
     constexpr size_t   kMaxFloatingSlots   = kFloatingSlotMask + 1;
 
+    // Optional v1 pairs. The low six bits select a wire slot (48 docked,
+    // 16 floating), leaving two bits for direction or display order. This
+    // keeps the original 12 visual properties intact on densely configured plots.
+    constexpr uint8_t kPlotDirectionTag = 'D';
+    constexpr uint8_t kPlotOrderTag     = 'O';
+    constexpr size_t kDockedSlots = 48;
+    static_assert (Limits::kMaxModules <= kDockedSlots && kDockedSlots + kMaxFloatingSlots == 64);
+
+    bool isSpectrumPlot (const juce::String& type)
+    {
+        return type == "spectrum" || type == "stereo_map";
+    }
+
     // Stable 1-byte module type table (append-only; 0xFF = literal string fallback)
     constexpr const char* const kModuleTypeTable[] = {
         "loudness",          // 0
@@ -692,6 +705,7 @@ namespace
             }
         }
 
+        std::array<juce::ValueTree, kDockedSlots> dockedSlots;
         if (hasLayout)
         {
             const uint8_t layoutFlags = r.u8();
@@ -797,6 +811,7 @@ namespace
                 if (stateTree.isValid() && stateTree.getNumProperties() > 0)
                     m.appendChild (sanitizeModuleStateForShare (typeStr, stateTree), nullptr);
                 layout.appendChild (m, nullptr);
+                dockedSlots[(size_t) i] = m;
                 if (! pkg.moduleTypes.contains (typeStr))
                     pkg.moduleTypes.add (typeStr);
             }
@@ -939,6 +954,27 @@ namespace
                 pkg.theme.skinVariant = value;
             else if (hasTheme && tag == kFollowThemeIconTag && value <= 1)
                 pkg.theme.followThemeIcon = value;
+            else if (tag == kPlotDirectionTag || tag == kPlotOrderTag)
+            {
+                const auto slot = (size_t) (value & 63);
+                const int setting = value >> 6;
+                auto& m = slot < kDockedSlots ? dockedSlots[slot] : floatingSlots[slot - kDockedSlots];
+                if (! m.isValid() || setting == 0) continue;
+                const auto type = m.getProperty ("type").toString();
+                if (tag == kPlotDirectionTag)
+                {
+                    if (isSpectrumPlot (type) || type == "waveform" || type == "spectrogram")
+                        m.getOrCreateChildWithName ("state", nullptr).setProperty ("direction", setting, nullptr);
+                }
+                else if (type == "waveform")
+                {
+                    auto state = m.getOrCreateChildWithName ("state", nullptr);
+                    if (setting & 1) state.setProperty ("swapChannels", true, nullptr);
+                    if (setting & 2) state.setProperty ("dual", true, nullptr);
+                }
+                else if (setting == 1 && (isSpectrumPlot (type) || type == "spectrogram" || type == "spectrogram3d"))
+                    m.getOrCreateChildWithName ("state", nullptr).setProperty ("freqOrder", 1, nullptr);
+            }
             else if (tag == kFloatingStyleTag && hasFloating)
             {
                 if ((value & ~(kFloatingSlotMask | kFloatingExclusive | kFloatingVuBlocks)) != 0)
@@ -1202,6 +1238,7 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
                 for (int p = 0; p < st.getNumProperties() && (int) props.size() < kMaxStatePropsPerMod; ++p)
                 {
                     const auto k = st.getPropertyName (p).toString();
+                    if (k == "direction" && isSpectrumPlot (typeStr)) continue; // v1 suffix, see below
                     if (k == "themeExclusive" || k == "exclusiveVuBlocks" || ! isSafeVisualStatePropKey (k))
                         continue;
                     const auto v = st.getProperty (st.getPropertyName (p)).toString().trim();
@@ -1347,6 +1384,38 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
             w.u8 ((uint8_t) (i | flags));
         }
     }
+
+    const auto writePlot = [&] (const juce::ValueTree& m, size_t slot, bool floating)
+    {
+        const auto state = m.getChildWithName ("state");
+        if (! state.isValid()) return;
+        const auto type = m.getProperty ("type").toString().trim();
+        const bool wave = type == "waveform";
+        const bool spectrum = isSpectrumPlot (type);
+        // Docked waterfall/waveform directions already have a legacy property.
+        if (spectrum || (floating && (wave || type == "spectrogram")))
+        {
+            const int dir = juce::jlimit (0, 3, (int) state.getProperty ("direction", 0));
+            if (dir != 0)
+            {
+                w.u8 (kPlotDirectionTag);
+                w.u8 ((uint8_t) (slot | (dir << 6)));
+            }
+        }
+        int order = 0;
+        if (wave)
+            order = ((bool) state.getProperty ("swapChannels", false) ? 1 : 0)
+                  | (floating && (bool) state.getProperty ("dual", false) ? 2 : 0);
+        else if (spectrum || type == "spectrogram" || type == "spectrogram3d")
+            order = (int) state.getProperty ("freqOrder", 0) > 0 ? 1 : 0;
+        if (order != 0)
+        {
+            w.u8 (kPlotOrderTag);
+            w.u8 ((uint8_t) (slot | (order << 6)));
+        }
+    };
+    for (size_t i = 0; i < mods.size(); ++i)   writePlot (mods[i], i, false);
+    for (size_t i = 0; i < floats.size(); ++i) writePlot (floats[i], kDockedSlots + i, true);
 
     const auto& rawBody = w.data();
     std::vector<uint8_t> compressed;

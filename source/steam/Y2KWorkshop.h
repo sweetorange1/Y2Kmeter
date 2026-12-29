@@ -5,7 +5,7 @@
 //   Strict Steam Isolation (matches STEAM_OVERVIEW.md invariants):
 //     - Contains ZERO <steam/*.h> headers and ZERO JUCE headers.
 //     - Compiled into Y2Kmeter_SharedCode; when no backend is installed
-//       (default installer / macOS / VST3 / AU), every function degrades
+//       (non-Steam installer / VST3 / AU), every function degrades
 //       silently with zero Steamworks symbol dependencies.
 //     - The real ISteamUGC backend (Y2KWorkshopSteamworks.cpp) is compiled
 //       ONLY into Y2Kmeter_Standalone when Y2K_STEAM_BUILD=ON and registers

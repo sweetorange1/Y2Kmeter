@@ -1150,8 +1150,8 @@ WovenScopeModule::LayoutGeom WovenScopeModule::computeLayout (juce::Rectangle<in
     if (isThemeExclusive() && g.inner.getHeight() >= 22.f)
     {
         g.stage = g.inner;
-        const auto strip = juce::jlimit (14.f, g.inner.getHeight() * 0.56f,
-                                         std::round (g.inner.getHeight() * 0.42f));
+        // At 22–24 px high the 14 px minimum exceeds 56% of the stage.
+        const auto strip = juce::jmax (14.f, std::round (g.inner.getHeight() * 0.42f));
         g.inner = g.inner.removeFromBottom (strip);
     }
 

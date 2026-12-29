@@ -3923,7 +3923,9 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     };
     const auto selected = special ? layouts[skin] : style_;
     const int pad = juce::jmax (4, PinkXP::ui (6));
-    auto inner = contentBounds.reduced (pad);
+    // The minimum 70 px framed card has just 43 px of content at 1x.
+    const int padY = juce::jlimit (1, pad, (contentBounds.getHeight() - PinkXP::ui (42)) / 2);
+    auto inner = contentBounds.reduced (pad, padY);
     if (special && inner.getHeight()>95)
     {
         auto rail=inner.removeFromBottom(juce::jmin(22,inner.getHeight()/7));
@@ -3944,9 +3946,17 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
         y2k::exclusive::levelTrack (g, rail.reduced (1,2).toFloat(), level, c);
         inner.removeFromBottom(2);
     }
-    if (inner.getWidth() >= 80 && inner.getHeight() >= 34)
+    if (inner.getWidth() >= 80 && inner.getHeight() >= 16)
     {
-        if (selected == Style::compactBar || inner.getHeight() < PinkXP::ui (68))
+        // Account for fixed-pixel guards as well as scaled padding. A cassette
+        // also needs room for its banner, footer and two lines of track info.
+        int fullHeight = juce::jmax (68, PinkXP::ui (68));
+        if (selected == Style::posterHero)
+            fullHeight = juce::jmax (fullHeight, 56 + 2 * PinkXP::ui (8));
+        else if (selected == Style::cassetteTape)
+            fullHeight = juce::jmax (fullHeight, 8 + 2 * PinkXP::ui (6) + 2 * PinkXP::ui (20)
+                                                 + PinkXP::ui (4) + PinkXP::ui (30));
+        if (selected == Style::compactBar || inner.getHeight() < fullHeight)
         {
             paintCompactBar (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
         }
@@ -4943,7 +4953,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
     const bool showTransportUi = isPluginHost_ && showTransportBar_;
 
     // 顶部遥测标签行：[VST3: BAR 017.2] | BPM | KEY | Peak LED + 皮肤正交分隔轨线
-    if ((showBpmKey_ || showTransportUi) && work.getHeight() >= PinkXP::ui (68))
+    if ((showBpmKey_ || showTransportUi) && work.getHeight() >= pillH + PinkXP::ui (68))
     {
         auto topRow = work.removeFromTop (pillH + PinkXP::ui (2));
         work.removeFromTop (PinkXP::ui (3));
@@ -5074,10 +5084,17 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
     const auto clipRc = g.getClipBounds();
-    const auto footerRc = work.removeFromBottom (PinkXP::ui (19));
-    work.removeFromBottom (PinkXP::ui (2));
+    // Keep the title and the mandatory hardware stamp on a single line when
+    // there isn't enough height for both rows, including overlay insets.
+    const bool oneRow = work.getHeight() < PinkXP::ui (42);
+    const auto footerRc = oneRow ? work.removeFromRight (juce::jmin (work.getWidth() / 2, PinkXP::ui (142)))
+                                 : work.removeFromBottom (PinkXP::ui (19));
+    if (oneRow)
+        work.removeFromRight (PinkXP::ui (6));
+    else
+        work.removeFromBottom (PinkXP::ui (2));
 
-    if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (180))
+    if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (180) && work.getHeight() >= PinkXP::ui (22))
     {
         const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (44), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);

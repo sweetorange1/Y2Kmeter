@@ -1,8 +1,7 @@
 // ==========================================================
 // Y2KSteamSteamworks.cpp
 //   Steamworks 真实后端（**只**编译进 Y2Kmeter_Standalone，且只在
-//   Y2K_STEAM_BUILD=ON 时）。这是整个仓库里唯一 include <steam/steam_api.h>
-//   的地方。
+//   Y2K_STEAM_BUILD=ON 时）。SDK 头只由本文件与工坊真实后端引用。
 //
 //   注册方式：本 TU 的静态初始化在 main() 之前把函数表塞进 y2k::steam，
 //   因此共享代码（PluginEditor / ModuleWorkspace / ...）里的 unlock() 调用
@@ -14,6 +13,10 @@
 #include "Y2KWorkshop.h"
 
 #if Y2K_STEAM
+
+#if defined(__APPLE__)
+ #include "SteamLaunchEnvironment.h"
+#endif
 
 #include <steam/steam_api.h>
 
@@ -176,9 +179,9 @@ namespace
         closeSteamProcessHandle();
     }
 
+   #if defined(_WIN32)
     bool hasExactSteamAppIdEnv (const wchar_t* envName) noexcept
     {
-       #if defined(_WIN32)
         wchar_t buf[64] {};
         const DWORD len = ::GetEnvironmentVariableW (
             envName, buf, static_cast<DWORD> (sizeof (buf) / sizeof (buf[0])));
@@ -191,16 +194,16 @@ namespace
         while (! val.empty() && (val.back() == L' ' || val.back() == L'\t'))
             val.pop_back();
         return val == std::to_wstring (static_cast<unsigned long long> (kAppId));
-       #else
-        (void) envName;
-        return false;
-       #endif
     }
+   #endif
 
     bool hasLaunchedBySteamEnv() noexcept
     {
        #if defined(_WIN32)
         return hasExactSteamAppIdEnv (L"SteamAppId") || hasExactSteamAppIdEnv (L"SteamGameId");
+       #elif defined(__APPLE__)
+        // The signed app never contains a development steam_appid.txt.
+        return detail::hasSteamLaunchEnvironment (kAppId);
        #else
         return false;
        #endif
@@ -237,7 +240,7 @@ namespace
         g_restartRequest.store (false, std::memory_order_release);
 
         // v3.7.1：仅当由 Steam 客户端拉起（进程环境注入 SteamAppId/SteamGameId == 4972120）
-        // 或开发构建目录存在 steam_appid.txt 时才调用 SteamAPI_Init()。
+        // 或 Windows 开发构建目录存在 steam_appid.txt 时才调用 SteamAPI_Init()。
         // 直接双击本地 exe / 桌面 .lnk / 任务栏固定图标启动时不调 SteamAPI_RestartAppIfNecessary，
         // 做到不唤起 Steam、不霸占好友「正在游戏」，关闭 Steam 也不会牵连退出。
         if (! hasLaunchedBySteamEnv() && ! hasDevSteamAppIdFileNextToExe())

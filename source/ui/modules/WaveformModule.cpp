@@ -38,9 +38,13 @@ namespace
     constexpr auto kWavePaletteRoster = y2k::palette::withStandardIds (y2k::palette::PaletteId::pitch);
     constexpr int kWavePaletteCount = (int) kWavePaletteRoster.size();
 
-    juce::String windowHintText (float seconds, bool rightwards)
+    juce::String windowHintText (float seconds, int direction)
     {
-        if (rightwards)
+        if (direction == 2)
+            return y2k::trf (juce::String::fromUTF8 ("{0} s  (newest \xe2\x86\x93)"), juce::String (seconds, 1));
+        if (direction == 3)
+            return y2k::trf (juce::String::fromUTF8 ("(\xe2\x86\x91 newest)  {0} s"), juce::String (seconds, 1));
+        if (direction == 1)
             return y2k::trf (juce::String::fromUTF8 ("(\xe2\x86\x90 newest)  {0} s"), juce::String (seconds, 1));
         // 界面语言：模板翻译（zh 里 "（最新 →）"），数值保持原格式
         return y2k::trf (juce::String::fromUTF8 ("{0} s  (newest \xe2\x86\x92)"), juce::String (seconds, 1));
@@ -212,6 +216,7 @@ juce::ValueTree WaveformModule::saveModuleSpecificState() const
     s.setProperty("colorSource", (int) colorSource, nullptr);
     y2k::palette::savePitchAwarePalette (s, colorMap);
     s.setProperty("dual", dualChannel, nullptr);
+    s.setProperty("swapChannels", swapChannels, nullptr);
     s.setProperty("sibThreshold", (double) sibThresholdDb, nullptr);
     s.setProperty("symmetric", symmetric, nullptr);
     s.setProperty("gainDb", (double) gainDb, nullptr);
@@ -249,6 +254,7 @@ void WaveformModule::restoreModuleSpecificState(const juce::ValueTree& state)
 
     if (state.hasProperty("dual"))
         setDualChannel ((bool) state.getProperty("dual"));
+    setSwapChannels ((bool) state.getProperty ("swapChannels", false));
     if (state.hasProperty("sibThreshold"))
         setSibilanceThresholdDb ((float) (double) state.getProperty("sibThreshold"));
     if (state.hasProperty("symmetric"))
@@ -261,8 +267,7 @@ void WaveformModule::restoreModuleSpecificState(const juce::ValueTree& state)
         setFloorDb ((float) (double) state.getProperty("floorDb"));
     if (state.hasProperty("showRms"))
         setShowRms ((bool) state.getProperty("showRms"));
-    if (state.hasProperty("direction"))
-        setScrollDirection ((int) state.getProperty("direction"));
+    setScrollDirection ((int) state.getProperty ("direction", 0));
     if (state.hasProperty("showGuides"))
         setShowGuides ((bool) state.getProperty("showGuides"));
 
@@ -289,21 +294,24 @@ void WaveformModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Colours"));
 
     out.push_back (ParamDef::toggle ("symmetric", "Symmetric",
-        "Mirror waveform peaks symmetrically above and below the zero line.")
+        "Mirror waveform peaks across the zero line.")
         .in ("Wave"));
-    out.push_back (ParamDef::slider ("gainDb", "Vertical zoom", -12.0, 18.0, 1.0, " dB",
-        "Boosts or attenuates visual waveform height without changing audio. Handy for quiet acoustic passages.")
+    out.push_back (ParamDef::slider ("gainDb", "Amplitude zoom", -12.0, 18.0, 1.0, " dB",
+        "Zoom in or out on waveform amplitude without changing the audio.")
         .in ("Wave"));
     out.push_back (ParamDef::slider ("floorDb", "Noise gate", -90.0, -30.0, 2.0, " dB",
         "Columns quieter than this threshold fade out completely so silent gaps stay crisp and clean.")
         .in ("Wave"));
     out.push_back (ParamDef::toggle ("dual", "Dual channel",
-        "Draw the left and right channel as two separate waveforms, left on top and right below.")
+        "Draw the left and right channels in separate lanes.")
         .in ("Wave"));
+    out.push_back (ParamDef::toggle ("swapChannels", "Swap channels",
+        "Swap the two displayed lanes without changing the audio.")
+        .in ("Wave").when ([this] { return dualChannel; }));
 
     out.push_back (ParamDef::choice ("direction", "Scroll direction",
-        { "Leftwards", "Rightwards" },
-        "Leftwards: new audio enters on the right (classic). Rightwards: new audio enters on the left.")
+        { "Leftwards", "Rightwards", "Upwards", "Downwards" },
+        "Scroll the waveform left, right, up or down. New audio enters from the opposite edge.")
         .in ("Scrolling"));
     out.push_back (ParamDef::slider ("speed", "Speed", (double) kMinPixelsPerSecond, (double) kMaxPixelsPerSecond,
         1.0, " px/s",
@@ -326,6 +334,7 @@ double WaveformModule::getParamValue (const juce::String& id) const
     if (id == "floorDb")      return (double) floorDb;
     if (id == "speed")        return (double) pixelsPerSecond;
     if (id == "dual")         return dualChannel ? 1.0 : 0.0;
+    if (id == "swapChannels") return swapChannels ? 1.0 : 0.0;
     if (id == "direction")    return (double) scrollDirection;
     if (id == "showGuides")   return showGuides ? 1.0 : 0.0;
     return 0.0;
@@ -343,6 +352,7 @@ void WaveformModule::setParamValue (const juce::String& id, double v)
     else if (id == "floorDb")      setFloorDb ((float) v);
     else if (id == "speed")        setPixelsPerSecond ((float) v);
     else if (id == "dual")         setDualChannel (v >= 0.5);
+    else if (id == "swapChannels") setSwapChannels (v >= 0.5);
     else if (id == "direction")    setScrollDirection (juce::roundToInt (v));
     else if (id == "showGuides")   setShowGuides (v >= 0.5);
 }
@@ -387,9 +397,22 @@ void WaveformModule::setShowRms (bool on)
 
 void WaveformModule::setScrollDirection (int dir)
 {
-    dir = juce::jlimit (0, 1, dir);
+    dir = juce::jlimit (0, 3, dir);
     if (scrollDirection == dir) return;
+    const bool wasVertical = isVerticalScroll();
     scrollDirection = dir;
+    if (isVerticalScroll() != wasVertical)
+    {
+        glBgDirty_ = true;
+        // Physical bounds do not change here. Resize the history to the new time axis
+        // even on a square panel, where the guides still need to turn.
+        const auto inner = plot (getCanvasBounds (getContentBounds())).logicalBounds().reduced (4);
+        if (! inner.isEmpty())
+        {
+            rebuildColumnBuffer (inner.getWidth());
+            ensureRingSurface (inner.getWidth(), inner.getHeight());
+        }
+    }
     buildGlSnapshot();
     repaint();
 }
@@ -422,6 +445,17 @@ void WaveformModule::setDualChannel (bool b)
     sibDetector.reset();
     sibDetectorL.reset();
     sibDetectorR.reset();
+    invalidateRingVisuals();
+    buildGlSnapshot();
+    refreshControlPanel();
+    repaint();
+}
+
+void WaveformModule::setSwapChannels (bool swap)
+{
+    if (swapChannels == swap) return;
+    swapChannels = swap;
+    if (! dualChannel) return;
     invalidateRingVisuals();
     buildGlSnapshot();
     repaint();
@@ -1100,7 +1134,7 @@ bool WaveformModule::resolveColumn (int xi, int w, int innerY, int innerH, int c
     if (colCap <= 0 || validCols <= 0 || w <= 0 || innerH <= 0)
         return false;
 
-    const int k = (scrollDirection == 0) ? (w - 1 - xi) : xi;
+    const int k = newestAtStart() ? xi : (w - 1 - xi);
     if (k >= validCols)
         return false;
 
@@ -1212,8 +1246,8 @@ int WaveformModule::computeLanes (juce::Rectangle<int> inner, Lane (&lanes)[2]) 
 
     const int gap = 2;
     const int h   = juce::jmax (1, (inner.getHeight() - gap) / 2);
-    lanes[0] = { inner.getY(),               h, inner.getY() + h / 2,               false };
-    lanes[1] = { inner.getY() + h + gap,     h, inner.getY() + h + gap + h / 2,     true  };
+    lanes[0] = { inner.getY(),               h, inner.getY() + h / 2,               swapChannels };
+    lanes[1] = { inner.getY() + h + gap,     h, inner.getY() + h + gap + h / 2,   ! swapChannels };
     return 2;
 }
 
@@ -1228,6 +1262,34 @@ juce::Rectangle<int> WaveformModule::getCanvasBounds (juce::Rectangle<int> conte
 // ----------------------------------------------------------
 // Toybox（v3.0.0）：人浪（§8.3）
 // ----------------------------------------------------------
+const WaveformModule::Column* WaveformModule::columnAt (float logicalX, juce::Rectangle<int> inner) const
+{
+    const int count = (int) columnHistory.size();
+    if (count == 0 || validCols <= 0 || inner.isEmpty()) return nullptr;
+
+    // Interactive resize stretches the existing texture until the drag ends.
+    const float col = (logicalX - (float) inner.getX()) * (float) count / (float) inner.getWidth();
+    const int xi = juce::jlimit (0, count - 1, (int) col);
+    const int age = newestAtStart() ? xi : count - 1 - xi;
+    if (age >= validCols) return nullptr;
+    return &columnHistory[(size_t) ((writeCol - 1 - age + count) % count)];
+}
+
+float WaveformModule::toyReadColumnPeak (juce::Point<float> pos) const
+{
+    const auto axes = plot (getToyCanvasBounds());
+    const auto inner = axes.logicalBounds().reduced (4);
+    const auto p = axes.toLogical (pos);
+    const auto* col = columnAt (p.x, inner);
+    if (col == nullptr) return 0.0f;
+
+    Lane lanes[2];
+    const int n = computeLanes (inner, lanes);
+    const auto& lane = lanes[n == 2 && p.y >= (float) lanes[1].y ? 1 : 0];
+    return lane.chanB ? juce::jmax (std::abs (col->minV2), std::abs (col->maxV2))
+                      : juce::jmax (std::abs (col->minV),  std::abs (col->maxV));
+}
+
 bool WaveformModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 {
     const auto canvas = getToyCanvasBounds();
@@ -1241,8 +1303,9 @@ bool WaveformModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 
 void WaveformModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 {
-    const auto canvas = getToyCanvasBounds();
-    const auto inner  = canvas.reduced (4);
+    const auto axes = plot (getToyCanvasBounds());
+    const auto pos = axes.toLogical (hit.pos);
+    const auto inner = axes.logicalBounds().reduced (4);
     if (inner.getWidth() < 8 || inner.getHeight() < 8)
         return;
 
@@ -1250,7 +1313,7 @@ void WaveformModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     Lane lanes[2];
     const int nLanes = computeLanes (inner, lanes);
     int chosen = 0;
-    if (nLanes == 2 && hit.pos.y >= (float) lanes[1].y)
+    if (nLanes == 2 && pos.y >= (float) lanes[1].y)
         chosen = 1;
     const auto& ln = lanes[chosen];
     const juce::Rectangle<int> laneRect (inner.getX(), ln.y, inner.getWidth(), ln.h);
@@ -1281,15 +1344,16 @@ void WaveformModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         return safe != nullptr && safe->hold.active;
     };
 
-    ctx.addModuleActorCapped (makeWaveformShockActor (hit.pos, laneRect, envTop, envBot, std::move (isSlowMo)), 6);
+    ctx.addModuleActorCapped (makeWaveformShockActor (pos, laneRect, envTop, envBot,
+                                                      std::move (isSlowMo), axes.transform()), 6);
 }
 
 void WaveformModule::layoutContent(juce::Rectangle<int> contentBounds)
 {
-    // 画布宽度变化（含首次布局）时重建列缓冲 —— 列数严格 = 画布内部宽
+    // 列数严格等于时间轴像素数，纵向滚动时为画布内部高度。
     // 窗口边界实时拖拽缩放期：已有有效缓冲时延后到松手一次性重建，由 GPU 线性拉伸现有环形纹理，
     // 消除每像素分配 vector + 清零并重光栅化全列（10万+ 像素）与冲毁历史波形的问题。
-    const auto canvas = getCanvasBounds (contentBounds).reduced (4);
+    const auto canvas = plot (getCanvasBounds (contentBounds)).logicalBounds().reduced (4);
     // A collapsed or not-yet-placed module has no drawable history. Keep any
     // previous samples and let the first real bounds allocate the buffer.
     if (canvas.isEmpty()) return;
@@ -1382,7 +1446,21 @@ void WaveformModule::drawOverlayGuides (juce::Graphics& g, juce::Rectangle<int> 
     const float axisPt   = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()) ? 11.5f
                          : isNeon ? 7.8f : (isCrt ? 8.5f : 9.0f);
     const auto  axisFont = PinkXP::getAxisFont (axisPt, juce::Font::plain);
-    const juce::String hint = windowHintText (getDisplaySeconds(), scrollDirection == 1);
+    const auto first = y2k::tr (swapChannels ? "R" : "L");
+    const auto second = y2k::tr (swapChannels ? "L" : "R");
+    const bool shortRows = ! isVerticalScroll() && canvas.getHeight() < 34;
+    const int firstY = canvas.getY() + (shortRows ? 1 : 4);
+    const int secondX = isVerticalScroll() ? canvas.getCentreX() + 3 : canvas.getX() + 4;
+    const int secondY = isVerticalScroll() ? firstY : canvas.getCentreY() + (shortRows ? 1 : 3);
+
+    // On short stereo plots, leave the lower channel badge its own space.
+    const int hintX = dualChannel && secondY + 15 > canvas.getBottom() - 16
+                    ? secondX + 20 : canvas.getX() + 4;
+    const int hintSpace = canvas.getRight() - hintX - 6;
+    auto hint = windowHintText (getDisplaySeconds(), scrollDirection);
+    if (PinkXP::SymbolGlyphs::getTextWidth (hint, axisFont) > (float) hintSpace - 12.0f)
+        hint = juce::String (getDisplaySeconds(), 1) + " s";
+    const int hintTextW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hint, axisFont));
 
     if (isModern || isChrome || isGlass || isNeon || isCrt)
     {
@@ -1391,41 +1469,44 @@ void WaveformModule::drawOverlayGuides (juce::Graphics& g, juce::Rectangle<int> 
         const juce::Colour chipBorder = badge.border;
         const juce::Colour textCol    = badge.text;
 
-        const int hintW = juce::jlimit (44, juce::jmax (44, canvas.getWidth() - 10),
-                                        (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hint, axisFont)) + ((isCrt || isNeon) ? 12 : 10));
-        const juce::Rectangle<int> hintRect (canvas.getX() + 4, canvas.getBottom() - 16, hintW, 13);
-        PinkXP::Craft::drawBadgePill (g, hintRect, chipFill, chipBorder);
-        g.setColour (textCol);
-        PinkXP::SymbolGlyphs::drawText (g, hint, hintRect.reduced (4, 0),
-                                        juce::Justification::centredLeft, axisFont);
+        const int hintW = juce::jmin (hintSpace, juce::jmax (44, hintTextW + ((isCrt || isNeon) ? 12 : 10)));
+        if (hintW >= hintTextW + 8)
+        {
+            const juce::Rectangle<int> hintRect (hintX, canvas.getBottom() - 16, hintW, 13);
+            PinkXP::Craft::drawBadgePill (g, hintRect, chipFill, chipBorder);
+            g.setColour (textCol);
+            PinkXP::SymbolGlyphs::drawText (g, hint, hintRect.reduced (4, 0),
+                                            juce::Justification::centredLeft, axisFont);
+        }
 
         if (dualChannel)
         {
             const int lrW = (isCrt || isNeon) ? 17 : 15;
-            const juce::Rectangle<int> lRect (canvas.getX() + 4, canvas.getY() + 4, lrW, 13);
-            const juce::Rectangle<int> rRect (canvas.getX() + 4, canvas.getCentreY() + 3, lrW, 13);
+            const juce::Rectangle<int> lRect (canvas.getX() + 4, firstY, lrW, 13);
+            const juce::Rectangle<int> rRect (secondX, secondY, lrW, 13);
             PinkXP::Craft::drawBadgePill (g, lRect, chipFill, chipBorder);
             PinkXP::Craft::drawBadgePill (g, rRect, chipFill, chipBorder);
             g.setColour (textCol);
             g.setFont (axisFont);
-            g.drawText (y2k::tr ("L"), lRect, juce::Justification::centred, false);
-            g.drawText (y2k::tr ("R"), rRect, juce::Justification::centred, false);
+            g.drawText (first, lRect, juce::Justification::centred, false);
+            g.drawText (second, rRect, juce::Justification::centred, false);
         }
         return;
     }
 
     const juce::Colour labelCol = PinkXP::readableInkOn (PinkXP::content).withAlpha (0.82f);
     g.setColour (labelCol);
-    PinkXP::SymbolGlyphs::drawText (g, hint,
-                                    juce::Rectangle<int> (canvas.getX() + 4, canvas.getBottom() - 14, 220, 12),
-                                    juce::Justification::centredLeft, axisFont);
+    if (hintSpace >= hintTextW)
+        PinkXP::SymbolGlyphs::drawText (g, hint,
+                                        juce::Rectangle<int> (hintX, canvas.getBottom() - 14, hintSpace, 12),
+                                        juce::Justification::centredLeft, axisFont);
 
     if (dualChannel)
     {
         g.setFont (axisFont);
-        g.drawText (y2k::tr ("L"), canvas.getX() + 4, canvas.getY() + 4, 16, 12,
+        g.drawText (first, canvas.getX() + 4, firstY, 16, 12,
                     juce::Justification::centredLeft, false);
-        g.drawText (y2k::tr ("R"), canvas.getX() + 4, canvas.getCentreY() + 3, 16, 12,
+        g.drawText (second, secondX, secondY, 16, 12,
                     juce::Justification::centredLeft, false);
     }
 }
@@ -1913,7 +1994,7 @@ void WaveformModule::updateRingAfterDrain (int drainedCount)
     if (drainedCount <= 0)
         return;
 
-    const auto inner = getCanvasBounds (getContentBounds()).reduced (4);
+    const auto inner = plot (getCanvasBounds (getContentBounds())).logicalBounds().reduced (4);
     if (inner.getWidth() <= 0 || inner.getHeight() <= 0)
         return;
 
@@ -2023,7 +2104,8 @@ void WaveformModule::buildGlSnapshot()
         return;
 
     const auto canvas = getCanvasBounds (getContentBounds());
-    const auto inner  = canvas.reduced (4);
+    const auto axes = plot (canvas);
+    const auto inner = axes.logicalBounds().reduced (4);
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8
         || inner.getWidth() <= 0 || inner.getHeight() <= 0)
         return;
@@ -2050,7 +2132,8 @@ void WaveformModule::buildGlSnapshot()
         appendWellFrame (glBgVertsCache_, canvas, PinkXP::content);
         if (! tokens.isChromaKey && showGuides)
         {
-            auto guideInner = canvas.reduced (2);
+            const auto firstGuide = glBgVertsCache_.size();
+            const auto guideInner = axes.logicalBounds().reduced (2);
 
             const bool isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
             const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
@@ -2098,6 +2181,7 @@ void WaveformModule::buildGlSnapshot()
                                 (float) x, (float) guideInner.getBottom(),
                                 false, qtrCol);
             }
+            axes.orientVertices (glBgVertsCache_, firstGuide);
         }
 
         glBgCachedCanvas_        = canvas;
@@ -2120,14 +2204,15 @@ void WaveformModule::buildGlSnapshot()
     snap->texH             = ringW_;
     snap->texLinear        = true;
     snap->texTransposed    = true;
+    snap->texSwapXY        = axes.swapped();
     snap->texPremultiplied = true;
     snap->texWrapRepeatT   = true;
-    snap->texTargetRect    = inner;
+    snap->texTargetRect    = canvas.reduced (4);
     snap->texDataGen       = colSeq_;
 
     const float invW = 1.0f / (float) juce::jmax (1, ringW_);
     const float spanCols = (float) juce::jmax (1, ringW_ - 1);
-    if (scrollDirection == 0)
+    if (! newestAtStart())
     {
         snap->texScrollU = ((float) writeCol + 0.5f) * invW;
         snap->texWinW    = spanCols * invW;
@@ -2236,29 +2321,29 @@ void WaveformModule::drawHoverRuler(juce::Graphics& g, juce::Rectangle<int> canv
     if (!hoverActive || !canvas.contains(hoverPos))
         return;
 
-    const auto inner = canvas.reduced(4);
+    const auto axes = plot (canvas);
+    const auto inner = axes.logicalBounds().reduced (4);
     if (inner.isEmpty())
         return;
 
-    // 当前悬停点所在的声道带：单声道 = 整个 inner，双声道 = 上 / 下半
+    const auto cursor = axes.toLogical (hoverPos.toFloat());
+    // 读数以逻辑坐标计算，十字线与文字始终留在屏幕坐标。
     Lane hoverLanes[2];
     const int nHover = computeLanes (inner, hoverLanes);
     int laneIdx = 0;
-    if (nHover == 2 && hoverPos.y >= hoverLanes[1].y)
+    if (nHover == 2 && cursor.y >= (float) hoverLanes[1].y)
         laneIdx = 1;
 
     const float halfH = (float) hoverLanes[laneIdx].h * 0.48f;
     const float cy    = (float) hoverLanes[laneIdx].cy;
 
     // X → 相对时间（秒，负 = 过去）
-    const float t = (scrollDirection == 0)
-        ? (float) (hoverPos.x - inner.getRight()) / (float) juce::jmax (1, inner.getWidth())
-        : (float) (inner.getX() - hoverPos.x)     / (float) juce::jmax (1, inner.getWidth());
-    const float timeSec = t * getDisplaySeconds();
+    const float t = juce::jlimit (0.0f, 1.0f, (cursor.x - (float) inner.getX()) / (float) inner.getWidth());
+    const float timeSec = (newestAtStart() ? -t : t - 1.0f) * getDisplaySeconds();
 
     // Y → 真实幅度（扣除纵向缩放增益 gainDb）→ dBFS
     const float ampGain = (std::abs (gainDb) > 0.05f) ? std::pow (10.0f, gainDb * 0.05f) : 1.0f;
-    const float amp = (cy - (float) hoverPos.y) / juce::jmax (1.0f, halfH) / ampGain;
+    const float amp = (cy - cursor.y) / juce::jmax (1.0f, halfH) / ampGain;
     const float mag = juce::jlimit (0.0f, 1.0f, std::abs (amp));
     const float db  = juce::Decibels::gainToDecibels (juce::jmax (1.0e-4f, mag));
 
@@ -2267,23 +2352,11 @@ void WaveformModule::drawHoverRuler(juce::Graphics& g, juce::Rectangle<int> canv
 
     if (colorSource == ColorSource::pitch && hold.active)
     {
-        const int colCap = (int) columnHistory.size();
-        const int w = juce::jmin (inner.getWidth(), colCap);
-        if (colCap > 0 && validCols > 0 && w > 0)
+        if (const auto* col = columnAt (cursor.x, inner); col != nullptr && col->pitchConf > 0.06f)
         {
-            const int xi = juce::jlimit (0, w - 1, hoverPos.x - inner.getX());
-            const int k  = (scrollDirection == 0) ? (w - 1 - xi) : xi;
-            if (k < validCols)
-            {
-                const int idx = (writeCol - 1 - k + colCap) % colCap;
-                const auto& c = columnHistory[(size_t) idx];
-                if (c.pitchConf > 0.06f)
-                {
-                    const juce::String note = midiNoteName (c.pitchNote);
-                    if (note.isNotEmpty())
-                        readout += "  " + note;
-                }
-            }
+            const auto note = midiNoteName (col->pitchNote);
+            if (note.isNotEmpty())
+                readout += "  " + note;
         }
     }
 
@@ -2305,8 +2378,11 @@ void WaveformModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> can
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
     if (PinkXP::shouldHideModuleGuides() || ! showGuides) return;
 
-    auto inner = canvas.reduced (2);
+    const auto axes = plot (canvas);
+    const auto inner = axes.logicalBounds().reduced (2);
     if (inner.isEmpty()) return;
+    juce::Graphics::ScopedSaveState restore (g);
+    if (axes.swapped()) g.addTransform (axes.transform());
 
     const auto& tokens  = PinkXP::getSkinTokens();
     const bool isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
@@ -2367,7 +2443,8 @@ void WaveformModule::drawWaveform (juce::Graphics& g, juce::Rectangle<int> canva
     const int colCap = (int) columnHistory.size();
     if (colCap <= 0 || validCols <= 0) return;
 
-    auto inner = canvas.reduced (4);
+    const auto axes = plot (canvas);
+    const auto inner = axes.logicalBounds().reduced (4);
     const int iw = inner.getWidth();
     const int ih = inner.getHeight();
     if (iw <= 0 || ih <= 0) return;
@@ -2392,7 +2469,8 @@ void WaveformModule::drawWaveform (juce::Graphics& g, juce::Rectangle<int> canva
     const int olderCount = drawRingW - wc;
 
     juce::Graphics::ScopedSaveState ss (g);
-    g.reduceClipRegion (inner);
+    g.reduceClipRegion (canvas.reduced (4));
+    if (axes.swapped()) g.addTransform (axes.transform());
     g.setOpacity (1.0f);
     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
 
@@ -2405,9 +2483,9 @@ void WaveformModule::drawWaveform (juce::Graphics& g, juce::Rectangle<int> canva
                             .translated ((float) ix, (float) iy));
     }
 
-    if (scrollDirection == 1)
+    if (newestAtStart())
     {
-        // 向右推进（最新在左、最旧在右）：对两段环形切片做水平镜像映射
+        // 向右或向下推进时，沿逻辑时间轴镜像两段环形切片。
         g.addTransform (juce::AffineTransform::scale (-1.0f, 1.0f)
                             .translated ((float) (ix * 2 + drawRingW), 0.0f));
     }

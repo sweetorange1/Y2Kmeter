@@ -384,6 +384,30 @@ juce::Colour LoudnessModule::dbToColour(float db) const noexcept     { return y2
 // ==========================================================
 // drawMeterBar —— 绘制单条像素柱状表
 // ==========================================================
+namespace
+{
+    // The cached unlit cells and the live LEDs must share the same pixel grid.
+    // Keep the full-size insets once there is space for at least three lit pixels.
+    struct LoudnessCells
+    {
+        juce::Rectangle<int> inner;
+        int cellH, step, numRows, totalH, offsetY, colW, offsetX;
+    };
+
+    LoudnessCells loudnessCells (juce::Rectangle<int> bar, int cellSize, int gap)
+    {
+        const int padX = juce::jlimit (0, 5, (bar.getWidth() - 3) / 2);
+        const int padY = juce::jlimit (0, 3, (bar.getHeight() - 4) / 2);
+        auto inner = bar.reduced (juce::jmin (3, padX), padY);
+        const int cellH = juce::jlimit (1, cellSize, inner.getHeight() / 7);
+        const int step = cellH + gap;
+        const int rows = juce::jmax (1, (inner.getHeight() + gap) / step);
+        const int totalH = rows * step - gap;
+        return { inner, cellH, step, rows, totalH, inner.getY() + (inner.getHeight() - totalH) / 2,
+                 bar.getWidth() - 2 * padX, bar.getX() + padX };
+    }
+}
+
 void LoudnessModule::drawMeterBar(juce::Graphics& g,
                                    juce::Rectangle<int> barArea,
                                    const MeterBar& bar,
@@ -397,12 +421,9 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
     if (! hasStatic)
         PinkXP::Craft::drawPanelWell (g, barArea, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
 
-    const int padding = 3;
-    auto inner = barArea.reduced(padding);
-    if (inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
-
-    const int step = cellSize + cellGap;
-    const int numRows = juce::jmax(1, (inner.getHeight() + cellGap) / step);
+    const auto [inner, cellH, step, numRows, totalH, offsetY, colW, offsetX] =
+        loudnessCells (barArea, cellSize, cellGap);
+    if (inner.isEmpty()) return;
 
     const float norm = valueToNorm(bar.smoothed);
     const int litRows = juce::jlimit (0, numRows, (int)std::round(norm * (float)numRows));
@@ -410,11 +431,8 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
     const float peakNorm = valueToNorm(bar.peakValue);
     const int peakRow = (int)std::round(peakNorm * (float)numRows);
 
-    const int totalH = numRows * step - cellGap;
-    const int offsetY = inner.getY() + (inner.getHeight() - totalH) / 2;
-    // 灯带宽度随柱容器宽度自适应：保留左右各 2px 安全边距
-    const int colW = juce::jmax(1, inner.getWidth() - 4);
-    const int offsetX = inner.getX() + (inner.getWidth() - colW) / 2;
+    juce::Graphics::ScopedSaveState clip (g);
+    if (! g.reduceClipRegion (barArea)) return;
 
     if (hasStatic || chromaKey)
     {
@@ -426,7 +444,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
             const float rowNorm = 1.0f - (float)row / (float)juce::jmax(1, numRows - 1);
             const float rowDb   = juce::jmap(rowNorm, floorDb, 0.0f);
             const auto base = isLUFS ? lufsToColour(rowDb) : dbToColour(rowDb);
-            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellSize), base, true);
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellH), base, true);
         }
     }
     else
@@ -438,7 +456,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
             const float rowNorm = 1.0f - (float)row / (float)juce::jmax(1, numRows - 1);
             const float rowDb   = juce::jmap(rowNorm, floorDb, 0.0f);
             const auto base = isLUFS ? lufsToColour(rowDb) : dbToColour(rowDb);
-            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellSize), base, lit);
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellH), base, lit);
         }
     }
 
@@ -767,13 +785,17 @@ void LoudnessModule::computeBarGeometry(juce::Rectangle<int> content,
 {
     auto area = barLayoutArea(content);
 
-    area.removeFromBottom(labelH + readoutH);
-    scale = area.removeFromRight(22);   // 刻度列：与 LED 柱体等高对齐，右边不再留大片空白
-    area.removeFromRight(3);
-
     const int barCount = juce::jmax (1, (int) slots.size());
-    const int gap = 4;
-    const int barW = juce::jmax (1, (area.getWidth() - gap * (barCount - 1)) / barCount);
+    // Give the signal priority over the scale and the two-line footer.
+    const bool showScale = area.getWidth() >= 25 + 13 * barCount + 4 * (barCount - 1);
+    const int available = area.getWidth() - (showScale ? 25 : 0);
+    const int gap = juce::jlimit (1, 4, available / barCount - 10);
+    const int barW = juce::jmax (1, (available - gap * (barCount - 1)) / barCount);
+    if (area.getHeight() >= 58 && barW >= 14)
+        area.removeFromBottom (labelH + readoutH);
+    else if (area.getHeight() >= 30)
+        area.removeFromBottom (labelH);
+    scale = showScale ? area.removeFromRight (22) : juce::Rectangle<int>();
 
     bars.clear();
     for (int idx = 0; idx < (int) slots.size(); ++idx)
@@ -963,14 +985,23 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
         const auto& bar = *slots[(size_t) idx].bar;
         const int x = barAreas[(size_t) idx].getX();
         const int barW = barAreas[(size_t) idx].getWidth();
-        const int labelY = bottom - labelH - readoutH;
+        const int labelY = barAreas[(size_t) idx].getBottom();
+        const int footerH = bottom - labelY;
+        if (footerH < labelH) continue;
+        const bool singleLine = footerH < labelH + readoutH;
+        const bool inlineValue = singleLine && barW >= 48;
+        const int labelW = inlineValue ? 18 : barW;
+        const int labelX = inlineValue ? x + (barW - 48) / 2 : x;
 
         // 标签：直接居中绘制（只有几个单字符，逐帧开销可忽略）
         g.setColour(barInk);
         g.setFont(PinkXP::getAxisFont(11.0f, juce::Font::bold));
-        PinkXP::drawCachedText(g, bar.label, juce::Rectangle<int>(x, labelY, barW, labelH),
-                               juce::Justification::centred, 11.0f, juce::Font::bold,
-                               barInk, true);
+        if (labelW < 18)
+            g.drawFittedText (bar.label, labelX, labelY, labelW, labelH, juce::Justification::centred, 1, .40f);
+        else
+            PinkXP::drawCachedText (g, bar.label, juce::Rectangle<int> (labelX, labelY, labelW, labelH),
+                                    juce::Justification::centred, 11.0f, juce::Font::bold, barInk, true);
+        if (singleLine && ! inlineValue) continue;
 
         // 数字读数（防御：NaN / Inf / 过小 → -144；其余做 clamp）
         const float raw = bar.smoothed;
@@ -982,6 +1013,15 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
             readout = "-144";
         else
             readout = juce::String(juce::jlimit(-60.0f, 60.0f, val), 1);
+
+        if (inlineValue)
+        {
+            g.setColour (readoutCol);
+            g.setFont (PinkXP::getFont (9.0f));
+            g.drawFittedText (readout, labelX + labelW, labelY, 48 - labelW, labelH,
+                              juce::Justification::centred, 1);
+            continue;
+        }
 
         // 读数位图缓存：值变化且距上次 ≥ 100ms 才重光栅化（10Hz 上限，稳态 0 重绘；本地位图不污染全局缓存）
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
@@ -1037,17 +1077,9 @@ void LoudnessModule::drawMeterBarStaticLayer(juce::Graphics& g,
         PinkXP::Craft::drawPanelWell (g, barArea, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
     }
 
-    const int padding = 3;
-    auto inner = barArea.reduced(padding);
-    if (inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
-
-    const int step = cellSize + cellGap;
-    const int numRows = juce::jmax(1, (inner.getHeight() + cellGap) / step);
-
-    const int totalH = numRows * step - cellGap;
-    const int offsetY = inner.getY() + (inner.getHeight() - totalH) / 2;
-    const int colW = juce::jmax(1, inner.getWidth() - 4);
-    const int offsetX = inner.getX() + (inner.getWidth() - colW) / 2;
+    const auto [inner, cellH, step, numRows, totalH, offsetY, colW, offsetX] =
+        loudnessCells (barArea, cellSize, cellGap);
+    if (inner.isEmpty()) return;
 
     // 凹槽内标尺网格线（点阵 / 细线 / 虚线 / 磷光准星，绿幕自动跳过）
     const int refMarks[] = { -12, -24, -36, -48, -60 };
@@ -1077,11 +1109,11 @@ void LoudnessModule::drawMeterBarStaticLayer(juce::Graphics& g,
         if (transpBackdrop)
         {
             g.setColour (base.withAlpha (0.16f));
-            g.fillRect (offsetX, y, colW, cellSize);
+            g.fillRect (offsetX, y, colW, cellH);
         }
         else
         {
-            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellSize), base, false);
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellH), base, false);
         }
     }
 }

@@ -381,6 +381,7 @@ namespace
         ToySkin                skin = ToySkin::pinkXP;
         uint32_t               rng  = 0xCAFEBABEu;
         juce::Rectangle<int>   lane;
+        juce::AffineTransform  toScreen;
         juce::Rectangle<float> inner;
         juce::Point<float>     origin;
         float                  frontL = 0.0f, frontR = 0.0f;
@@ -397,10 +398,12 @@ namespace
                             juce::Rectangle<int> laneRect,
                             const std::vector<float>& topVec,
                             const std::vector<float>& botVec,
-                            std::function<bool()> slowMoQuery)
+                            std::function<bool()> slowMoQuery,
+                            juce::AffineTransform transform)
             : skin (y2ktoy::resolveToySkin()),
               rng (y2ktoy::seedRng (clickPos.x, clickPos.y, 0xAAFE4400u ^ (uint32_t) skin)),
               lane (laneRect),
+              toScreen (transform),
               inner (laneRect.reduced (2).toFloat()),
               isSlowMo (std::move (slowMoQuery))
         {
@@ -649,6 +652,9 @@ namespace
             const auto colA = ToyPalette::accent();
             const auto colB = ToyPalette::accent2();
 
+            juce::Graphics::ScopedSaveState save (g);
+            if (! toScreen.isIdentity()) g.addTransform (toScreen);
+
             if (age < 0.40f)
                 y2ktoy::drawSkinShockRing (g, skin, origin.x, origin.y, 5.0f + age * 48.0f,
                                            colA, colB, (1.0f - age / 0.40f) * 0.76f * slowFade, age * 4.0f);
@@ -671,7 +677,7 @@ namespace
                              juce::jmax (frontR, origin.x) + 60.0f, inner.getBottom(), 6.0f);
             for (int i = 0; i < sparkCount; ++i)
                 acc.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 10.0f);
-            return acc.finish (lane, 8.0f);
+            return acc.finish (lane, 8.0f).transformedBy (toScreen);
         }
     };
 } // namespace
@@ -690,7 +696,8 @@ std::unique_ptr<ToyActor> makeWaveformShockActor (juce::Point<float> clickPos,
                                                   juce::Rectangle<int> laneRect,
                                                   const std::vector<float>& envTopY,
                                                   const std::vector<float>& envBotY,
-                                                  std::function<bool()> isSlowMo)
+                                                  std::function<bool()> isSlowMo,
+                                                  juce::AffineTransform toScreen)
 {
-    return std::make_unique<WaveformShockActor> (clickPos, laneRect, envTopY, envBotY, std::move (isSlowMo));
+    return std::make_unique<WaveformShockActor> (clickPos, laneRect, envTopY, envBotY, std::move (isSlowMo), toScreen);
 }

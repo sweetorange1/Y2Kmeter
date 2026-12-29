@@ -17,7 +17,7 @@ if [[ -z "$identity" ]]; then
   identity="$(security find-identity -p codesigning | awk -F '"' -v name="$local_name" '
     $2 == name { split($1, part, /[)] +/); sub(/ +$/, "", part[2]); print part[2] }' | sort -u)"
   if [[ -z "$identity" ]]; then
-    if [[ "$mode" == build ]]; then
+    if [[ "$mode" == build || "$mode" == steam ]]; then
       identity="-"
     else
       die "Create '$local_name' once in Keychain Access (Self Signed Root, Code Signing, login), or specify --identity. For a disposable test only, use --identity -."
@@ -47,6 +47,18 @@ sign_bundle() {
   local bundle="$1"
   local lib="$bundle/Contents/Frameworks/libprojectM-4.dylib"
   # Sign inside out. Microphone entitlements belong to the app, not its dylib.
+  if [[ "$mode" == steam ]]; then
+    local steam="$bundle/Contents/MacOS/libsteam_api.dylib"
+    [[ -f "$steam" && "$bundle" == "$app" ]] || die "Steam signing requires a Standalone with the embedded SDK."
+    for item in "$lib" "$steam"; do
+      codesign --force --sign "$identity" "$timestamp" --options runtime "$item"
+    done
+    codesign --force --sign "$identity" "$timestamp" --options runtime \
+      --entitlements "$here/macos_steam_entitlements.plist" "$bundle"
+    codesign --verify --deep --strict --all-architectures "$bundle"
+    return
+  fi
+  [[ ! -e "$bundle/Contents/MacOS/libsteam_api.dylib" ]] || die "Steam library in a non-Steam product."
   codesign --force --sign "$identity" "$timestamp" "$lib"
   if [[ "$bundle" == "$app" ]]; then
     codesign --force --sign "$identity" "$timestamp" --entitlements "$here/macos_entitlements.plist" "$bundle"

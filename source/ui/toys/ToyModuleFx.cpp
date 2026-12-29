@@ -68,7 +68,7 @@ namespace
     }
 
     // Sample once on mouse-down. A selection replaces this single-point
-    // readout only when the panel supplies a calibrated horizontal axis.
+    // readout only when the panel supplies a calibrated axis.
     juce::String desktopReading (const ToyContext& ctx, const ToyHit& hit)
     {
         const auto type = ctx.panel->getModuleType();
@@ -78,13 +78,13 @@ namespace
             return freqToNoteNameImpl (hit.v[0]);
         if (const auto* s = dynamic_cast<const SpectrumModule*> (ctx.panel))
         {
-            const auto db = s->toyReadDbAtX (hit.pos.x);
+            const auto db = s->toyReadDbAt (hit.pos);
             if (std::isfinite (db) && db > -144.f) return juce::String (db, 1) + " dB";
-            return juce::String (juce::roundToInt (s->toyXToFreq (hit.pos.x))) + " Hz";
+            return juce::String (juce::roundToInt (s->toyFrequencyAt (hit.pos))) + " Hz";
         }
         if (const auto* w = dynamic_cast<const WaveformModule*> (ctx.panel))
         {
-            const float peak = w->toyReadColumnPeak (hit.pos.x);
+            const float peak = w->toyReadColumnPeak (hit.pos);
             if (peak > 0.f) return juce::String (juce::Decibels::gainToDecibels (peak, -144.f), 1) + " dB";
         }
         if (ctx.director == nullptr) return {};
@@ -110,17 +110,18 @@ namespace
         return {};
     }
 
-    juce::String desktopSelectionReading (const ModulePanel& panel, int startX, int endX)
+    juce::String desktopSelectionReading (const ModulePanel& panel, juce::Point<int> start, juce::Point<int> end)
     {
-        if (startX == endX) return {};
+        if (start == end) return {};
         if (const auto* spectrum = dynamic_cast<const SpectrumModule*> (&panel))
         {
             // The same conversion as the frequency ruler, including its
             // current frequency range and linear, log or Mel scale.
             const auto canvas = spectrum->getToyCanvasBounds();
             if (canvas.isEmpty()) return {};
-            const float lo = spectrum->toyXToFreq ((float) juce::jmin (startX, endX));
-            const float hi = spectrum->toyXToFreq ((float) juce::jmax (startX, endX));
+            const auto a = spectrum->toyFrequencyAt (start.toFloat());
+            const auto b = spectrum->toyFrequencyAt (end.toFloat());
+            const float lo = juce::jmin (a, b), hi = juce::jmax (a, b);
             if (! std::isfinite (lo) || ! std::isfinite (hi) || lo <= 0.f || hi <= lo) return {};
             const auto hz = [fine = hi - lo < 1.f] (float f)
             {
@@ -134,16 +135,19 @@ namespace
             // WaveformModule's hover ruler uses the inner canvas and the
             // displayed history duration. Direction cancels in a difference.
             const auto inner = wave->getToyCanvasBounds().reduced (4);
+            const bool vertical = wave->isVerticalScroll();
+            const int length = vertical ? inner.getHeight() : inner.getWidth();
+            const int offset = vertical ? inner.getY() : inner.getX();
             const double duration = wave->getDisplaySeconds();
             const double speed = wave->getPixelsPerSecond();
             if (inner.isEmpty() || ! std::isfinite (duration) || duration <= 0.0
                 || ! std::isfinite (speed) || speed <= 0.0
-                || std::abs (duration * speed - inner.getWidth()) > .5)
+                || std::abs (duration * speed - length) > .5)
                 return {}; // history buffer still pending layout or resize
-            const int x0 = juce::jlimit (inner.getX(), inner.getRight(), startX);
-            const int x1 = juce::jlimit (inner.getX(), inner.getRight(), endX);
+            const int x0 = juce::jlimit (offset, offset + length, vertical ? start.y : start.x);
+            const int x1 = juce::jlimit (offset, offset + length, vertical ? end.y : end.x);
             if (x0 == x1) return {};
-            const double seconds = duration * std::abs (x1 - x0) / inner.getWidth();
+            const double seconds = duration * std::abs (x1 - x0) / length;
             const int ms = juce::roundToInt (seconds * 1000.0);
             if (ms > 0) return ms < 1000 ? juce::String (ms) + " ms" : juce::String (seconds, 2) + " s";
         }
@@ -155,7 +159,7 @@ namespace
         juce::Component::SafePointer<ModulePanel> owner;
         juce::Rectangle<int> clip, frame, tip;
         juce::Point<int> origin, target;
-        int measuredX = -1;
+        juce::Point<int> measured { -1, -1 };
         juce::String reading;
         float lastMove = 0.f, closingAt = -1.f, opacity = 1.f, lastMeasure = -1.f;
         bool dragged = false, released = false;
@@ -192,7 +196,7 @@ namespace
             dragged = dragged || target.getDistanceFrom (origin) >= PinkXP::ui (4);
             lastMove = age;
             released = up;
-            if (up) measuredX = -1; // the range or speed may have changed while held
+            if (up) measured = { -1, -1 }; // the range or speed may have changed while held
         }
 
         // Commit geometry only in step(): the dirty-region tracker needs
@@ -232,12 +236,12 @@ namespace
             // The marquee is capped for readability. Measure the actual
             // pointer endpoints, never the clipped or shrinking animation.
             // Throttle string shaping, but always sample the release endpoint.
-            if (dragged && target.x != measuredX
-                && (age - lastMeasure >= .08f || released || target.x == origin.x))
+            if (dragged && target != measured
+                && (age - lastMeasure >= .08f || released || target == origin))
             {
-                measuredX = target.x;
+                measured = target;
                 lastMeasure = age;
-                reading = desktopSelectionReading (*panel, origin.x, target.x);
+                reading = desktopSelectionReading (*panel, origin, target);
                 layoutTip (target);
             }
             else if (dragged && ! tip.isEmpty())

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "source/analysis/AnalyserHub.h"
+#include "source/i18n/Localisation.h"
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -324,12 +325,304 @@ namespace
                "LabRenderUtils Theme mode on light canvas must not invert luminance (B3)");
     }
 
+    void testSpectrumDirections()
+    {
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        AnalyserHub hub;
+        hub.prepare (48000.0, 512);
+        SpectrumModule spectrum (hub), restored (hub);
+        spectrum.setVisible (true);
+        spectrum.setSize (379, 239);
+        spectrum.setGlHostAvailable (true);
+        std::vector<ParamDef> defs;
+        spectrum.buildFullParamDefs (defs);
+        const auto* direction = findParam (defs, "direction");
+        const auto* order = findParam (defs, "freqOrder");
+        check (direction && direction->choices.size() == 4 && order && order->choices.size() == 2,
+               "Spectrum offers independent direction and frequency order controls");
+        {
+            spectrum.captureFactoryParamDefaultsIfNeeded();
+            ModuleControlDrawer drawer (spectrum);
+            drawer.setLookAndFeel (&getPinkXPLookAndFeel());
+            drawer.setSize (drawer.getPreferredOuterWidth(), 320);
+            drawer.revealParam ("direction");
+            juce::StringArray changes;
+            spectrum.onParamChangedByUser = [&] (ModulePanel& p) { changes.add (p.getLastChangedParamFocusHint()); };
+            const auto click = [&] (auto&& self, juce::Component& parent, const char* text) -> bool
+            {
+                for (auto* child : parent.getChildren())
+                {
+                    if (! child->isVisible()) continue;
+                    if (auto* b = dynamic_cast<juce::TextButton*> (child))
+                        if (b->getButtonText() == text && b->onClick) { b->onClick(); return true; }
+                    if (self (self, *child, text)) return true;
+                }
+                return false;
+            };
+            check (click (click, drawer, "Leftwards") && click (click, drawer, "High to low")
+                   && spectrum.getFullParamValue ("direction") == 2 && spectrum.getFullParamValue ("freqOrder") == 1
+                   && changes.joinIntoString (",") == "drawer:direction,drawer:freqOrder",
+                   "Direction and order buttons commit two distinct history changes");
+            spectrum.onParamChangedByUser = nullptr;
+            spectrum.resetToDefaultSettings();
+            check (spectrum.getFullParamValue ("direction") == 0 && spectrum.getFullParamValue ("freqOrder") == 0,
+                   "Spectrum resets both axes to their original settings");
+            drawer.setLookAndFeel (nullptr);
+        }
+
+        const auto canvas = spectrum.getToyCanvasBounds();
+        const auto bounds = canvas.toFloat();
+        const auto render = [&]
+        {
+            juce::Image img (juce::Image::ARGB, spectrum.getWidth(), spectrum.getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            spectrum.paintEntireComponent (g, false);
+            return img;
+        };
+        const auto feed = [&] (bool full)
+        {
+            float block[512];
+            for (int offset = 0; offset < 32768; offset += 512)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const double t = juce::MathConstants<double>::twoPi * (offset + i) / 48000.0;
+                    block[i] = .013f * (float) std::sin (120 * t);
+                    if (full)
+                        block[i] += (float) (.36 * std::sin (65 * t) + .12 * std::sin (255 * t)
+                                           + .06 * std::sin (630 * t) + .03 * std::sin (1800 * t)
+                                           + .009 * std::sin (4350 * t) + .004 * std::sin (10200 * t));
+                }
+                hub.pushStereo (block, block, 512);
+            }
+            AnalyserHub::FrameSnapshot frame {};
+            frame.activeMask = 1u << (int) AnalyserHub::Kind::Spectrum;
+            frame.dtSec = 1.0f / 60;
+            for (int i = 0; i < 5; ++i) spectrum.onFrame (frame);
+        };
+
+        spectrum.setParamValue ("curve", 0);
+        spectrum.setParamValue ("peakHold", 0);
+        spectrum.setParamValue ("sharp", 0);
+        spectrum.setParamValue ("slope", 0);
+        spectrum.setParamValue ("showGrid", 0);
+        spectrum.setParamValue ("showLabels", 0);
+        spectrum.setParamValue ("fillStyle", 0);
+        const auto empty = render();
+        feed (false);
+        for (int d = 0; d < 4; ++d)
+        for (int rev = 0; rev < 2; ++rev)
+        {
+            spectrum.setFullParamValue ("direction", d);
+            spectrum.setFullParamValue ("freqOrder", rev);
+            restored.restorePersistentState (spectrum.savePersistentState());
+            check (restored.getFullParamValue ("direction") == d && restored.getFullParamValue ("freqOrder") == rev,
+                   "Spectrum orientation survives state round-trip");
+
+            // Independent of the transform implementation: sample opposing physical edges.
+            auto a = d < 2 ? bounds.getTopLeft() : bounds.getBottomLeft();
+            auto b = d < 2 ? bounds.getTopRight() : bounds.getTopLeft();
+            if (rev) std::swap (a, b);
+            const auto tone = a + (b - a) * (float) (std::log (120.0 / 20.0) / std::log (1000.0));
+            check (std::abs (spectrum.toyFrequencyAt (a) - 20.0f) < .01f
+                   && std::abs (spectrum.toyFrequencyAt (b) - 20000.0f) < 1.0f
+                   && std::abs (spectrum.toyFrequencyAt (tone) - 120.0f) < .01f
+                   && spectrum.toyReadDbAt (tone) > -50.0f, "Spectrum physical frequency axis and peak lookup");
+
+            // A quiet low tone must stay in the quadrant next to the selected
+            // baseline and bass end, including on non-square canvases.
+            const auto img = render();
+            int count = 0;
+            double cx = 0, cy = 0;
+            for (int y = canvas.getY() + 9; y < canvas.getBottom() - 9; ++y)
+            for (int x = canvas.getX() + 9; x < canvas.getRight() - 9; ++x)
+                if (img.getPixelAt (x, y) != empty.getPixelAt (x, y))
+                {
+                    ++count;
+                    cx += x;
+                    cy += y;
+                }
+            const bool expectRight = d < 2 ? rev != 0 : d == 2;
+            const bool expectBottom = d < 2 ? d == 0 : rev == 0;
+            check (count > 40 && ((cx / count > bounds.getCentreX()) == expectRight)
+                              && ((cy / count > bounds.getCentreY()) == expectBottom),
+                   "Spectrum software rendering points toward the chosen edge");
+        }
+        restored.restorePersistentState (juce::ValueTree ("state"));
+        check (restored.getFullParamValue ("direction") == 0 && restored.getFullParamValue ("freqOrder") == 0,
+               "Legacy spectrum resets to upwards, bass on the left even when reusing a module");
+
+        feed (true);
+        spectrum.setParamValue ("peakHold", 1);
+        spectrum.setParamValue ("showGrid", 1);
+        spectrum.setParamValue ("showLabels", 1);
+        const auto dump = juce::SystemStats::getEnvironmentVariable ("Y2KM_PLOT_DUMP", {});
+        juce::Image sheet;
+        if (dump.isNotEmpty())
+            sheet = juce::Image (juce::Image::ARGB, 4 * spectrum.getWidth(), 2 * spectrum.getHeight(),
+                                 true, juce::SoftwareImageType());
+        for (int style = 0; style < 8; ++style)
+        {
+            spectrum.setFullParamValue ("fillStyle", style);
+            for (int d = 0; d < 4; ++d)
+            {
+                spectrum.setFullParamValue ("direction", d);
+                spectrum.setFullParamValue ("freqOrder", 0);
+                const auto normal = spectrum.getGlSnapshot();
+                if (sheet.isValid() && style == 2)
+                    juce::Graphics (sheet).drawImageAt (render(), d * spectrum.getWidth(), 0);
+                spectrum.setFullParamValue ("freqOrder", 1);
+                const auto flipped = spectrum.getGlSnapshot();
+                if (sheet.isValid() && style == 2)
+                    juce::Graphics (sheet).drawImageAt (render(), d * spectrum.getWidth(), spectrum.getHeight());
+                bool matches = normal && flipped && normal->canvasLocal == canvas && flipped->canvasLocal == canvas
+                            && normal->vertices.size() == flipped->vertices.size();
+                int mirrored = 0;
+                if (matches)
+                {
+                    const auto& v = normal->vertices;
+                    const auto& w = flipped->vertices;
+                    const int axis = d < 2 ? 0 : 1;
+                    const float centre = d < 2 ? bounds.getCentreX() : bounds.getCentreY();
+                    for (size_t i = 0; i + 5 < v.size(); i += 6)
+                    {
+                        if (v[i + axis] == w[i + axis]) continue; // untransformed well frame
+                        matches &= std::abs (v[i + axis] + w[i + axis] - 2 * centre) < .01f
+                                && std::abs (v[i + 1 - axis] - w[i + 1 - axis]) < .01f;
+                        ++mirrored;
+                    }
+                }
+                check (matches && mirrored > 40, "All spectrum styles mirror the GL frequency axis only");
+            }
+        }
+        if (sheet.isValid())
+        {
+            const juce::File dir (dump);
+            dir.createDirectory();
+            const auto save = [&] (const juce::Image& img, const juce::String& name)
+            {
+                juce::FileOutputStream out (dir.getChildFile (name + ".png"));
+                out.setPosition (0);
+                out.truncate();
+                check (out.openedOk() && juce::PNGImageFormat().writeImageToStream (img, out), "Save spectrum preview");
+            };
+            save (sheet, "spectrum-directions");
+            const auto previous = y2k::i18n::getCurrentLanguageCode();
+            for (const auto* lang : { "zh-CN", "en" })
+            {
+                y2k::i18n::setLanguage (lang);
+                PinkXP::applySkinVariant (juce::String (lang) == "en" ? PinkXP::SkinId::chrome
+                                                                      : PinkXP::SkinId::pixelClassic, 0);
+                spectrum.setFullParamValue ("fillStyle", 4);
+                ModuleControlDrawer drawer (spectrum);
+                drawer.setLookAndFeel (&getPinkXPLookAndFeel());
+                drawer.setSize (drawer.getPreferredOuterWidth(), 336);
+                drawer.revealParam ("direction");
+                juce::Image img (juce::Image::ARGB, drawer.getWidth(), drawer.getHeight(), true, juce::SoftwareImageType());
+                juce::Graphics g (img);
+                drawer.paintEntireComponent (g, false);
+                save (img, juce::String ("spectrum-drawer-") + lang);
+                drawer.setLookAndFeel (nullptr);
+            }
+            y2k::i18n::setLanguage (previous);
+        }
+    }
+
+    void testWaveformDirections (AnalyserHub& hub)
+    {
+        WaveformModule wave (hub), restored (hub);
+        wave.setVisible (true);
+        wave.setSize (257, 173);
+        wave.setGlHostAvailable (true);
+        wave.setFullParamValue ("showGuides", 0);
+        std::vector<ParamDef> defs;
+        wave.buildFullParamDefs (defs);
+        const auto* dir = findParam (defs, "direction");
+        const auto* swap = findParam (defs, "swapChannels");
+        check (dir && dir->choices.size() == 4 && wave.getFullParamValue ("direction") == 0,
+               "Waveform defaults to leftward scrolling with four choices");
+        check (swap && swap->visibleIf && ! swap->visibleIf(), "Waveform hides channel order in mono");
+        wave.setFullParamValue ("dual", 1);
+        check (swap && swap->visibleIf && swap->visibleIf(), "Waveform exposes channel order in stereo");
+        const auto inner = wave.getToyCanvasBounds().reduced (4);
+        auto render = [&]
+        {
+            juce::Image img (juce::Image::ARGB, wave.getWidth(), wave.getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            wave.paintEntireComponent (g, false);
+            return img;
+        };
+        const auto empty = render();
+
+        // Just 24 columns at 120 px/s. A signal only on the left identifies
+        // the time origin and channel independently, even after transposition.
+        AnalyserHub::FrameSnapshot frame {};
+        frame.activeMask = 1u << (int) AnalyserHub::Kind::Oscilloscope;
+        for (size_t i = 0; i < frame.oscL.size(); ++i)
+            frame.oscL[i] = (i & 1) ? 0.8f : -0.8f;
+        for (int i = 0; i <= 12; ++i)
+        {
+            frame.oscTotalSamples += 800;
+            wave.onFrame (frame);
+        }
+
+        for (int d = 0; d < 4; ++d)
+        for (int reversed = 0; reversed < 2; ++reversed)
+        {
+            wave.setFullParamValue ("direction", d);
+            wave.setFullParamValue ("swapChannels", reversed);
+            const bool vertical = d >= 2, recentFirst = d == 1 || d == 3;
+            const int length = vertical ? inner.getHeight() : inner.getWidth();
+            const int width = vertical ? inner.getWidth() : inner.getHeight();
+            check (std::abs (wave.getDisplaySeconds() * wave.getPixelsPerSecond() - (float) length) < .01f,
+                   "Waveform visible duration follows the time axis");
+            restored.restorePersistentState (wave.savePersistentState());
+            check (restored.getFullParamValue ("direction") == d
+                   && restored.getFullParamValue ("swapChannels") == reversed,
+                   "Waveform direction and channel order round-trip independently");
+
+            const auto img = render();
+            const auto snap = wave.getGlSnapshot();
+            if (! snap || snap->texTargetRect != inner || snap->texW != width || snap->texH != length
+                || snap->texPixels.size() != (size_t) width * (size_t) length)
+            {
+                check (false, "Waveform keeps a column-major texture with correct screen bounds");
+                continue;
+            }
+            check (snap->texTransposed && snap->texSwapXY == vertical && snap->texWrapRepeatT
+                   && (snap->texWinW < 0) == recentFirst, "Waveform GL scroll axis and sign");
+            for (int t : { 10, length - 11 })
+            for (int lane = 0; lane < 2; ++lane)
+            {
+                const int a = width * (1 + 2 * lane) / 4;
+                const auto p = inner.getPosition().translated (vertical ? a : t, vertical ? t : a);
+                const bool active = (t == 10) == recentFirst && lane == reversed;
+                const float v = snap->texScrollU + ((float) t + 0.5f) * snap->texWinW / (float) length;
+                const int slot = (int) std::floor (v * (float) length) % length;
+                check ((img.getPixelAt (p.x, p.y) != empty.getPixelAt (p.x, p.y)) == active,
+                       "Waveform CPU pixels follow the signal lane and newest edge");
+                check ((snap->texPixels[(size_t) (slot * width + a)] != 0) == active,
+                       "Waveform GL samples follow the signal lane and newest edge");
+                check ((wave.toyReadColumnPeak (p.toFloat()) > .7f) == active,
+                       "Waveform readout follows the displayed column and channel");
+            }
+        }
+        juce::ValueTree legacy ("state");
+        legacy.setProperty ("direction", 1, nullptr);
+        restored.restorePersistentState (legacy);
+        check (restored.getFullParamValue ("direction") == 1 && restored.getFullParamValue ("swapChannels") == 0,
+               "Legacy rightward waveform keeps the original channel order");
+        restored.restorePersistentState (juce::ValueTree ("state"));
+        check (restored.getFullParamValue ("direction") == 0, "Legacy waveform without direction scrolls left");
+    }
+
     void testAllModulesParamsAndPersistence()
     {
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         AnalyserHub hub;
         hub.prepare (48000.0, 512);
 
+        testWaveformDirections (hub);
         // 1. WaveformModule: orthogonal colorSource + 11-choice colorMap hidden in Sibilance mode
         {
             WaveformModule mod (hub);
@@ -691,6 +984,9 @@ namespace
             const auto* s3dFft   = findParam (defs, "fftMode");
             const auto* s3dStyle = findParam (defs, "renderStyle");
             const auto* s3dCam   = findParam (defs, "cameraPreset");
+            const auto* s3dOrder = findParam (defs, "freqOrder");
+            check (s3dOrder && s3dOrder->choices.size() == 2 && s3d.getParamValue ("freqOrder") == 0,
+                   "Spectrogram3D exposes two frequency orders, initially low to high");
             check (s3dFft != nullptr && s3dFft->choices.size() == 4, "Spectrogram3D exposes 4 FFT terrain choices");
             check (s3dStyle != nullptr && s3dStyle->choices.size() == 6, "Spectrogram3D exposes 6 3D style modes including Floating Silk");
             check (s3dCam != nullptr && s3dCam->choices.size() == 6, "Spectrogram3D exposes 6 camera view presets");
@@ -778,9 +1074,11 @@ namespace
             {
                 Spectrogram3DModule s3dLegacy (hub);
                 s3dLegacy.setParamValue ("renderStyle", 0.0); // mutate away from default first
+                s3dLegacy.setParamValue ("freqOrder", 1);
                 juce::ValueTree legacyTree ("state");
                 legacyTree.setProperty ("fftMode", 2, nullptr);
                 s3dLegacy.restoreModuleSpecificState (legacyTree);
+                check (s3dLegacy.getParamValue ("freqOrder") == 0, "Legacy Spectrogram3D resets frequency order");
                 check (s3dLegacy.getStyleMode() == Spectrogram3DModule::StyleMode::floatingSilk
                        && juce::roundToInt (s3dLegacy.getParamValue ("renderStyle")) == 1,
                        "Legacy Spectrogram3D ValueTree without renderStyle defaults to Floating Silk");
@@ -803,8 +1101,10 @@ namespace
             s3d.setParamValue ("renderStyle", 1.0); // Floating Silk
             s3d.setParamValue ("silkFlow", 70.0);
             s3d.setCameraAngles (42.5f, 19.0f, 1.35f);
+            s3d.setParamValue ("freqOrder", 1);
             Spectrogram3DModule s3d2 (hub);
             s3d2.restoreModuleSpecificState (s3d.saveModuleSpecificState());
+            check (s3d2.getParamValue ("freqOrder") == 1, "Spectrogram3D roundtrips high to low");
             check (juce::roundToInt (s3d2.getParamValue ("fftMode")) == 3, "Spectrogram3D roundtrips Peaks 8K");
             check (s3d2.getStyleMode() == Spectrogram3DModule::StyleMode::floatingSilk, "Spectrogram3D roundtrips Floating Silk style");
             check (std::fabs (s3d2.getCameraYawDeg() - 42.5f) < 0.05f
@@ -1138,6 +1438,10 @@ namespace
             const auto* pChan   = findParam (defs, "channelView");
             const auto* pWarp   = findParam (defs, "timeWarp");
             const auto* pBeat   = findParam (defs, "beatGrid");
+            const auto* pOrder  = findParam (defs, "freqOrder");
+            check (pOrder && pOrder->group == "Axis" && pOrder->choices.size() == 2
+                   && sgDef.getFullParamValue ("freqOrder") == 0,
+                   "Spectrogram offers two frequency orders and defaults to low-to-high");
             check (pMode != nullptr && pMode->group == "Contour" && pMode->choices.size() == 8
                    && ! pMode->choices.contains ("Theme exclusive")
                    && pStyle != nullptr && pStyle->group == "Colour" && pStyle->choices.size() == 2
@@ -1339,8 +1643,11 @@ namespace
             sgRestored.setParamValue ("channelView",   2.0);
             sgRestored.setParamValue ("timeWarp",      70.0);
             sgRestored.setParamValue ("beatGrid",      1.0);
+            sgRestored.setParamValue ("freqOrder",     1.0);
             sgRestored.restoreModuleSpecificState (legacySave);
 
+            check (sgRestored.getParamValue ("freqOrder") == 0.0,
+                   "A legacy Spectrogram layout resets the frequency order even on a reused module");
             check (sgRestored.getContourMode() == SpectrogramModule::ContourMode::Off
                    && sgRestored.getContourLevels() == 3
                    && sgRestored.getChannelView() == SpectrogramModule::ChannelView::Mono
@@ -1372,6 +1679,59 @@ namespace
 
             check (diffPixels == 0 && litWaterfallPixels > 3000,
                    "Legacy Spectrogram save renders 100% bit-for-bit identical live waterfall pixels (0 pixel drift)");
+        }
+
+        // Every texture row is a frequency slice at a single time. Flipping it
+        // must preserve the history and channel slots, including unequal halves.
+        for (int direction = 0; direction < 4; ++direction)
+        for (int channel = 0; channel < 3; ++channel)
+        {
+            SpectrogramModule sg (hubB);
+            sg.setVisible (true);
+            sg.setBounds (0, 0, 249, 153);
+            sg.setGlHostAvailable (true);
+            sg.setParamValue ("direction", direction);
+            sg.setParamValue ("channelView", channel);
+            sg.setParamValue ("showGrid", 0);
+            sg.setParamValue ("showLabels", 0);
+            feedMusicalTimeline (hubB, sg, 24);
+
+            for (int warp : { 0, 65 })
+            {
+                sg.setParamValue ("timeWarp", warp);
+                const auto normal = sg.getGlSnapshot();
+                const auto cpu = hashImage (renderModule (sg, 249, 153));
+                sg.setFullParamValue ("freqOrder", 1);
+                const auto flipped = sg.getGlSnapshot();
+                check (cpu != hashImage (renderModule (sg, 249, 153)),
+                       "Spectrogram CPU waterfall flips immediately with no new audio or labels");
+                SpectrogramModule restored (hubA);
+                restored.restorePersistentState (sg.savePersistentState());
+                check (restored.getFullParamValue ("freqOrder") == 1
+                       && restored.getFullParamValue ("direction") == direction,
+                       "Spectrogram persists scroll direction independently of frequency order");
+                sg.setFullParamValue ("freqOrder", 0);
+                const auto reset = sg.getGlSnapshot();
+                if (! normal || ! flipped || ! reset || normal->texPixels.empty()
+                    || normal->texPixels.size() != (size_t) normal->texW * (size_t) normal->texH)
+                {
+                    check (false, "Spectrogram order test requires populated GL snapshots");
+                    continue;
+                }
+                const int w = normal->texW;
+                const int split = channel == 0 ? w : (direction < 2 ? w / 2 : w - w / 2);
+                auto expected = normal->texPixels;
+                for (int i = 0; i < normal->texH; ++i)
+                {
+                    const auto row = expected.begin() + i * w;
+                    std::reverse (row, row + split);
+                    std::reverse (row + split, row + w);
+                }
+                check (flipped->texPixels == expected && flipped->texPixels != normal->texPixels
+                       && flipped->texScrollU == normal->texScrollU && flipped->texWinW == normal->texWinW
+                       && flipped->texTransposed == normal->texTransposed && reset->texPixels == normal->texPixels,
+                       "Spectrogram flips only frequency within each GL channel and restores every pixel");
+            }
         }
 
         // 4. Visual distinctness & GL/CPU parity across Topo Dither, Contour Lines, Terraced, L/R Mirror, Time Warp & Beat Markers
@@ -1583,12 +1943,287 @@ namespace
     }
 }
 
+struct Spectrogram3DOrderTest
+{
+    static void checkFraming()
+    {
+        using View = Spectrogram3DModule;
+        const auto prevSkin = PinkXP::getCurrentSkin();
+        const auto prevTheme = PinkXP::getCurrentThemeId();
+        const int prevXp = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+        const int prevChrome = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+        AnalyserHub hub;
+        hub.prepare (48000.0, 512);
+        View view (hub);
+        const auto path = juce::SystemStats::getEnvironmentVariable ("Y2KM_S3D_DUMP", {});
+        view.setVisible (true);
+        view.setThemeExclusive (false);
+        view.setParamValue ("showLabels", 1);
+        view.setParamValue ("showGrid", 1);
+        // Repeatable history, independent of audio devices and the wall clock.
+        std::vector<float> row ((size_t) view.numBins);
+        for (int n = 0; n < 50; ++n)
+        {
+            for (int i = 0; i < view.numBins; ++i)
+            {
+                const float u = (float) i / (float) (view.numBins - 1);
+                const float peak = std::sin (i * .133f + .52f * std::sin (n * .22f));
+                const float db = -74.f + (57.f - 19.f * u) * peak * peak
+                               + 6.f * std::sin (i * .55f - n * .28f) + 4.f * std::cos (n * .52f);
+                row[(size_t) i] = juce::Decibels::decibelsToGain (db);
+            }
+            view.pushCommittedRow (row);
+        }
+        view.liveFrontRow_ = row;
+        view.columnAccumulator = .5f;
+        const auto draw = [&] (int width, int height, const char* name)
+        {
+            view.setSize (width, height);
+            const auto plot = view.getToyCanvasBounds().reduced (2);
+            std::vector<float> vertices;
+            view.buildSceneVertices (vertices, view.getToyCanvasBounds(), plot, false);
+            // Measure the data, excluding the floor grid and frame.
+            float lo = (float) width, hi = 0, top = (float) height, bottom = 0;
+            for (size_t i = view.stageFloorVertsCache_.size(); i + 5 < vertices.size(); i += 6)
+            {
+                lo = juce::jmin (lo, vertices[i]);
+                hi = juce::jmax (hi, vertices[i]);
+                top = juce::jmin (top, vertices[i + 1]);
+                bottom = juce::jmax (bottom, vertices[i + 1]);
+            }
+            const float xCoverage = (hi - lo) / (float) plot.getWidth();
+            const float yCoverage = (bottom - top) / (float) plot.getHeight();
+            std::printf ("[3D fit] %s %dx%d, %.1f%% width, %.1f%% height, y=%.1f..%.1f\n",
+                         name, width, height, xCoverage * 100.f, yCoverage * 100.f, top, bottom);
+            check (lo >= plot.getX() && hi <= plot.getRight() && xCoverage > 0.f,
+                   "Spectrogram3D data stays inside horizontal edges at 1x");
+            if (height > width)
+                check (top >= plot.getY() && bottom <= plot.getBottom() && xCoverage > .70f,
+                       "Portrait data fits vertically and uses the short axis");
+            if (path.isNotEmpty())
+            {
+                const juce::File dir (path);
+                dir.createDirectory();
+                juce::Image img (juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
+                juce::Graphics g (img);
+                view.paintEntireComponent (g, false);
+                juce::FileOutputStream out (dir.getChildFile (juce::String (name) + ".png"));
+                out.setPosition (0);
+                out.truncate();
+                check (out.openedOk() && juce::PNGImageFormat().writeImageToStream (img, out), "Write 3D framing preview");
+            }
+            return height > width ? yCoverage : xCoverage;
+        };
+        PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        view.resetCameraToPreset (View::CameraPreset::autoOrbit, false);
+        const float standard = draw (384, 256, "standard");
+        check (standard > .63f && standard < .73f, "Spectrogram3D keeps the original default framing");
+        check (draw (1440, 240, "wide") > .85f, "Spectrogram3D uses a wide panel in orbit mode");
+        check (draw (1920, 150, "strip") > .85f, "Spectrogram3D fills an ultra-wide strip");
+        check (draw (240, 960, "tall") > .70f, "Orbit history uses the height of a portrait panel");
+        check (draw (150, 1440, "tower") > .70f, "Orbit history fills a narrow vertical strip");
+        check (draw (300, 480, "portrait") > .60f, "Intermediate portrait sizes ease into the full-height view");
+        check (view.frameCount == 50 && view.liveFrontRow_ == row && view.columnAccumulator == .5f
+               && view.getCameraPreset() == View::CameraPreset::autoOrbit && view.getCameraZoom() == 1.f,
+               "Resizing keeps history, scroll phase and camera settings");
+        view.resetCameraToPreset (View::CameraPreset::frontStage, false);
+        check (draw (1120, 240, "front") > .85f, "Spectrogram3D fills the front view");
+        check (draw (240, 900, "tall-front") > .60f, "Front view expands the time axis vertically");
+        view.setParamValue ("renderStyle", 5);
+        view.resetCameraToPreset (View::CameraPreset::classicLeft, false);
+        check (draw (1120, 240, "voxel") > .85f, "Spectrogram3D fills the rotated voxel view");
+        check (draw (240, 900, "tall-voxel") > .70f, "Voxel view fits tall panels");
+        PinkXP::applySkinVariant (PinkXP::SkinId::chrome, 1);
+        view.setThemeExclusive (true);
+        view.setParamValue ("freqOrder", 1);
+        view.resetCameraToPreset (View::CameraPreset::highTopo, false);
+        check (draw (1120, 240, "chrome") > .80f, "Spectrogram3D fits the reversed theme style");
+        check (draw (240, 900, "tall-chrome") > .70f, "Reversed theme view fits tall panels");
+
+        // Bound the full stage at 1x even when the signal is quiet. Rotating
+        // past a side view must not move the scene outside the plot.
+        for (const auto strip : { juce::Rectangle<int> (12, 28, 1600, 150),
+                                  juce::Rectangle<int> (12, 28, 150, 1600) })
+        {
+            for (float height : { .3f, 1.f, 2.f })
+            {
+                view.setParamValue ("heightScale", height);
+                for (float yaw : { -165.f, -90.f, -28.f, 0.f, 63.f, 90.f, 135.f })
+                    for (float pitch : { 8.f, 32.f, 78.f })
+                    {
+                        view.setCameraAngles (yaw, pitch, 1.f);
+                        const auto cam = view.computeCameraFit (strip);
+                        for (float x : { -1.18f, 1.18f })
+                            for (float z : { -1.f, 1.f })
+                                for (float y : { 0.f, .78f * height })
+                                {
+                                    juce::Point<float> p;
+                                    cam.project (x, y, z, p.x, p.y);
+                                    check (strip.toFloat().contains (p), "3D stage fits at extreme camera angles");
+                                }
+                    }
+            }
+            view.setCameraAngles (-22.f, 13.5f, .60f);
+            const auto zoomedOut = view.computeCameraFit (strip);
+            view.setCameraAngles (-22.f, 13.5f, 1.80f);
+            const auto zoomedIn = view.computeCameraFit (strip);
+            check (std::abs (zoomedIn.fitX / zoomedOut.fitX - 3.f) < .001f
+                   && std::abs (zoomedIn.fitY / zoomedOut.fitY - 3.f) < .001f,
+                   "Panoramic framing respects manual zoom on both axes");
+        }
+        PinkXP::restoreSkin (prevSkin, prevXp, prevChrome);
+        PinkXP::applyTheme (prevTheme);
+    }
+
+    static void run()
+    {
+        AnalyserHub hub;
+        hub.prepare (48000.0, 512);
+        Spectrogram3DModule view (hub);
+        const juce::Rectangle<int> canvas (9, 18, 401, 250);
+        const auto plot = canvas.reduced (2);
+        view.setThemeExclusive (false);
+        view.setParamValue ("slope", 4.5);
+        std::vector<float> row ((size_t) view.numBins, 0.0f), vertices;
+        row[18] = 0.35f;
+        view.pushCommittedRow (row);
+        view.liveFrontRow_[85] = 0.11f;
+        view.columnAccumulator = 0.75f;
+        for (int style = 0; style < 6; ++style)
+        {
+            view.setParamValue ("renderStyle", style);
+            view.setParamValue ("freqOrder", 0);
+            view.buildSceneVertices (vertices, canvas, plot, false);
+            const auto colours = view.gridColIdx_;
+            const auto heights = view.gridH01_;
+            const auto columns = view.voxelItems_;
+            view.setParamValue ("freqOrder", 1);
+            view.buildSceneVertices (vertices, canvas, plot, false);
+            if (view.getStyleMode() == Spectrogram3DModule::StyleMode::voxelPillars)
+            {
+                bool mirrored = columns.size() == 2 && view.voxelItems_.size() == 2;
+                for (const auto& c : columns)
+                    mirrored &= std::any_of (view.voxelItems_.begin(), view.voxelItems_.end(), [&] (const auto& item)
+                    {
+                        return std::abs (c.wx + item.wx) < 0.0001f && c.wh == item.wh
+                            && c.depthFrac == item.depthFrac && c.maxIdx == item.maxIdx;
+                    });
+                check (mirrored, "Spectrogram3D mirrors whole voxel bands without changing time or tilt");
+            }
+            else
+            {
+                const auto width = colours.size() / 2; // live + one history row
+                bool mirrored = width > 0 && colours.size() == view.gridColIdx_.size()
+                                && heights.size() == view.gridH01_.size();
+                for (size_t i = 0; mirrored && i < 2 * width; ++i)
+                {
+                    const size_t j = (i / width + 1) * width - 1 - i % width;
+                    mirrored &= heights[i] == view.gridH01_[j] && colours[i] == view.gridColIdx_[j];
+                }
+                check (mirrored, "Spectrogram3D mirrors mesh heights and colours for both live and historical data");
+            }
+        }
+        check (view.frameCount == 1 && view.historyRing[0] == row && view.liveFrontRow_[85] == 0.11f
+               && view.columnAccumulator == 0.75f, "Spectrogram3D order preserves history and scroll phase");
+        for (int order : { 0, 1 })
+        {
+            view.setParamValue ("freqOrder", order);
+            for (float yaw : { -37.f, 0.f, 68.f, 139.f })
+            {
+                view.setCameraAngles (yaw, 31.f);
+                for (const auto area : { plot, juce::Rectangle<int> (9, 18, 1440, 200),
+                                         juce::Rectangle<int> (9, 18, 200, 1440) })
+                {
+                    const auto cam = view.computeCameraFit (area);
+                    for (float u : { 0.f, 0.22f, 0.67f, 1.f })
+                    {
+                        juce::Point<float> p;
+                        cam.project ((order ? 1.f - 2.f * u : 2.f * u - 1.f) * 1.18f, 0.f, cam.frontEdgeZ(), p.x, p.y);
+                        const float hz = (float) y2k::fscale::fromUnit (view.fftScale, u, 20.0, 20000.0);
+                        check (std::abs (view.frequencyAtProjection (cam, p) - hz) < 0.0001f * hz,
+                               "Spectrogram3D projected frequency and hover agree at oblique camera angles");
+                    }
+                }
+            }
+        }
+    }
+};
+
 // Feed deterministic display bands directly: no FFT smoothing, audio device
 // or real GL context is needed to verify the contour independently of peaks.
 struct StereoMapRenderTest
 {
     using Mode = StereoMapModule::Mode;
     using Style = StereoMapModule::VisualStyle;
+
+    static void checkOrientation (AnalyserHub& hub)
+    {
+        StereoMapModule map (hub);
+        map.setSize (321, 168);
+        map.setGlHostAvailable (true);
+        map.setShowGrid (false);
+        const auto canvas = map.canvasBounds();
+        const auto plot = map.getPlotBounds (canvas);
+        for (auto mode : { Mode::pan, Mode::cancel })
+        {
+            map.setMode (mode);
+            // A single visible band 1/4 of the way from the low end, 3/8
+            // of the way from L (or 100% mono) to the opposite edge.
+            map.strengthByBand.assign (13, 0.0f);
+            map.strengthByBand[3] = 1.0f;
+            map.panByBand.assign (13, 0.25f);
+            map.cancelByBand.assign (13, 0.1875f);
+            for (int d = 0; d < 4; ++d)
+                for (int order = 0; order < 2; ++order)
+                {
+                    map.setParamValue ("direction", d);
+                    map.setParamValue ("freqOrder", order);
+                    map.buildGlSnapshot();
+                    const auto expected = [&] (float freq, float loss)
+                    {
+                        const float f = order ? 1.0f - freq : freq;
+                        const float a = d == 1 || d == 3 ? 1.0f - loss : loss;
+                        return juce::Point<int> (plot.getX() + juce::roundToInt (plot.getWidth() * (d < 2 ? f : a)),
+                                                 plot.getY() + juce::roundToInt (plot.getHeight() * (d < 2 ? a : 1.0f - f)));
+                    };
+                    const auto low = map.makeCoordReadout (expected (0, 0), plot);
+                    const auto high = map.makeCoordReadout (expected (1, 1), plot);
+                    check (low.startsWith (PinkXP::formatFreqHz (20.0f) + (mode == Mode::pan ? "  L 1.00" : "  100%"))
+                           && high.startsWith (PinkXP::formatFreqHz (20000.0f) + (mode == Mode::pan ? "  R 1.00" : "  50%")),
+                           "StereoMap hover follows both frequency and PAN / MONO axes");
+
+                    const auto p = expected (0.25f, 0.375f);
+                    const auto snap = map.getGlSnapshot();
+                    bool glHit = false;
+                    if (snap && snap->segments.size() >= 2)
+                    {
+                        const auto& v = snap->vertices;
+                        for (size_t i = (size_t) snap->segments.back().offset * 6; i + 5 < v.size(); i += 6)
+                            glHit |= std::abs (v[i] - p.x) <= 3 && std::abs (v[i + 1] - p.y) <= 3 && v[i + 5] > 0.5f;
+                    }
+                    check (glHit, "StereoMap GL band follows both axes");
+                    juce::Image img (juce::Image::ARGB, map.getWidth(), map.getHeight(), true);
+                    juce::Graphics g (img);
+                    map.paintLegacyContent (g, canvas);
+                    bool cpuHit = false;
+                    for (int y = p.y - 2; y <= p.y + 2; ++y)
+                        for (int x = p.x - 2; x <= p.x + 2; ++x)
+                            cpuHit |= wcagContrast (img.getPixelAt (x, y), PinkXP::content) > 2.0f;
+                    check (cpuHit, "StereoMap CPU band follows both axes");
+                }
+        }
+        auto saved = map.saveModuleSpecificState();
+        auto legacy = saved.createCopy();
+        legacy.removeProperty ("direction", nullptr);
+        legacy.removeProperty ("freqOrder", nullptr);
+        map.restoreModuleSpecificState (legacy);
+        check (map.getParamValue ("direction") == 0 && map.getParamValue ("freqOrder") == 0,
+               "StereoMap legacy layouts restore the original orientation");
+        map.restoreModuleSpecificState (saved);
+        check (map.getParamValue ("direction") == 3 && map.getParamValue ("freqOrder") == 1,
+               "StereoMap round-trips both independent axis settings");
+    }
 
     static void checkGradientEdges()
     {
@@ -1794,6 +2429,7 @@ struct StereoMapRenderTest
         checkSparseTrace();
         AnalyserHub hub;
         hub.prepare (48000.0, 512);
+        checkOrientation (hub);
         StereoMapModule map (hub);
         map.setSize (320, 168);
         map.setGlHostAvailable (true);
@@ -2195,6 +2831,8 @@ namespace
 
 int main (int argc, char** argv)
 {
+    // Keep CI's last completed step visible even during GUI shutdown.
+    std::setvbuf (stdout, nullptr, _IONBF, 0);
     y2k::test::ScopedTestGui juceInit;
 
     juce::String stereoFieldRenderDir;
@@ -2210,10 +2848,13 @@ int main (int argc, char** argv)
     testDarkAndLightPolarityMonotonicity();
     testPeakEnvelopeCoverage();
     StereoMapRenderTest::run();
+    Spectrogram3DOrderTest::run();
     testAllModulesParamsAndPersistence();
     testPerModuleFftRulesAndSharedDeduplication();
     testSpectrogramContourAndLegacyParity();
     testStereoFieldRadarFanAndExclusiveSuite (stereoFieldRenderDir);
+    testSpectrumDirections();
+    Spectrogram3DOrderTest::checkFraming();
 
     if (gFailures == 0)
     {

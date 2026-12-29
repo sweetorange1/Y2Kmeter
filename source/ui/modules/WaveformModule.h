@@ -8,12 +8,13 @@
 #include "source/analysis/SibilanceDetector.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/HoldSlowMo.h"
+#include "source/ui/modules/PlotOrientation.h"
 #include "source/ui/palette/ModulePalette.h"
 
 // ==========================================================
 // WaveformModule —— Pink XP 像素风"滚动波形历史"
 //
-//   · 持续向左推进的波形包络瀑布：新样本从右边进来，旧样本从左边被覆盖
+//   · 波形包络可向左（默认）、右、上、下推进，新样本从相反一侧进入
 //   · SPEED 滑条 = 滚动速度（像素列/秒，与 SpectrogramModule 同口径）：
 //       每列聚合 sampleRate / pxPerSec 个样本，与模块宽度无关
 //       —— 拉宽模块只是看到更长的历史，画面推进速度不变
@@ -67,8 +68,7 @@ public:
     void  setPixelsPerSecond (float pxPerSec);
     float getPixelsPerSecond() const noexcept { return pixelsPerSecond; }
 
-    // 派生量：当前可见窗口的时长 = canvasWidth / pixelsPerSecond
-    //   （悬停标尺、Toybox 读数、左下角提示用；会随模块宽度变化）
+    // 悬停标尺、Toybox 和时长提示共用：时间轴像素数 / pixelsPerSecond
     float getDisplaySeconds() const noexcept;
 
     void setColorSource (ColorSource s);
@@ -93,6 +93,7 @@ public:
     double getParamValue  (const juce::String& id) const override;
     void   setParamValue  (const juce::String& id, double v) override;
     void setDualChannel (bool b);
+    void setSwapChannels (bool swap);
     void setSibilanceThresholdDb (float db);
     void setSymmetric (bool on);
     bool isSymmetric() const noexcept { return symmetric; }
@@ -100,6 +101,7 @@ public:
     void setFloorDb (float db);
     void setShowRms (bool on);
     void setScrollDirection (int dir);
+    bool isVerticalScroll() const noexcept { return scrollDirection >= 2; }
     void setShowGuides (bool on);
 
     // ---- Toybox（v3.0.0）：人浪（§8.3 / 反馈 C3 加电平读数）----
@@ -109,18 +111,7 @@ public:
     void onToyInteractionEnabledChanged (bool enabled) override;
 
     // 读点击处列的电平峰值（波形幅度 -1..1 的绝对最大值；无数据返回 0）
-    float toyReadColumnPeak (float x) const
-    {
-        const auto canvas = getCanvasBounds (getContentBounds());
-        if (canvas.getWidth() <= 0 || validCols <= 0 || columnHistory.empty())
-            return 0.0f;
-        const int N = (int) columnHistory.size();
-        const int colIdx = juce::jlimit (0, validCols - 1,
-            juce::roundToInt ((x - (float) canvas.getX()) / (float) canvas.getWidth() * (float) (validCols - 1)));
-        const int idx = ((writeCol - validCols + colIdx) % N + N) % N;
-        const auto& col = columnHistory[(size_t) idx];
-        return juce::jmax (std::abs (col.minV), std::abs (col.maxV));
-    }
+    float toyReadColumnPeak (juce::Point<float> pos) const;
 
 protected:
     void layoutContent (juce::Rectangle<int> contentBounds) override;
@@ -164,7 +155,16 @@ private:
     bool resolveColumn (int xi, int w, int innerY, int innerH, int centreY,
                         ColumnPaint& out, bool chanB = false) const;
 
-    // 把 inner 区域划分成要绘制的声道区域（单声道 = 1 个，双声道 = 上下 2 个）
+    // 环形缓存始终以 X 为时间轴、Y 为幅度轴。纵向滚动只在显示时转置。
+    y2k::PlotOrientation plot (juce::Rectangle<int> screen) const noexcept
+    {
+        return { screen, isVerticalScroll() ? y2k::PlotOrientation::left : y2k::PlotOrientation::up,
+                 isVerticalScroll() };
+    }
+    bool newestAtStart() const noexcept { return scrollDirection == 1 || scrollDirection == 3; }
+    const Column* columnAt (float logicalX, juce::Rectangle<int> inner) const;
+
+    // 双声道横向滚动时上下排列，纵向滚动时左右排列。
     struct Lane { int y; int h; int cy; bool chanB; };
     int computeLanes (juce::Rectangle<int> inner, Lane (&lanes)[2]) const;
 
@@ -268,12 +268,13 @@ private:
     ColorSource              colorSource      = ColorSource::pitch;
     y2k::palette::PaletteId  colorMap         = y2k::palette::PaletteId::theme;
     bool                     spectrumRetained = false;
-    bool        dualChannel      = false;   // 双声道：上 L / 下 R 两条波形
+    bool        dualChannel      = false;
+    bool        swapChannels     = false;   // 仅交换两条波形的显示位置
     bool        symmetric        = false;   // 上下对称峰值镜像（取代旧版 WaveStyle）
     float       gainDb           = 0.0f;    // 纵向缩放增益（-12..+18 dB）
     float       floorDb          = -80.0f;  // 静音隐藏门限（-90..-30 dB）
     bool        showRms          = false;   // 叠加内层 RMS 核心包络
-    int         scrollDirection  = 0;       // 0 Leftwards（最新在右）/ 1 Rightwards（最新在左）
+    int         scrollDirection  = 0;       // 0 左 / 1 右（兼容旧存档）/ 2 上 / 3 下
     bool        showGuides       = true;    // 零线 / 分区虚线 / 时长提示
 
     // 最近一帧的音高估计（新产出的列会带上它）

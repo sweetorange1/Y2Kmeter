@@ -299,6 +299,7 @@ namespace
 
         juce::Rectangle<int>     plot;
         juce::Rectangle<float>   pf;
+        juce::AffineTransform    plotTransform;
         juce::Point<float>       clickPt;
         bool                     monoMode = false;
         std::array<float, kBins> curveY {};
@@ -329,9 +330,11 @@ namespace
                            juce::Colour colL,
                            juce::Colour colR,
                            const juce::String& tagText,
-                           std::function<bool()> slow)
+                           std::function<bool()> slow,
+                           juce::AffineTransform transform)
             : plot (pr),
               pf (pr.toFloat()),
+              plotTransform (transform),
               clickPt (cp),
               monoMode (mono),
               leftCol (colL),
@@ -468,6 +471,8 @@ namespace
                 return;
 
             juce::Graphics::ScopedSaveState ss (g);
+            if (! plotTransform.isIdentity())
+                g.addTransform (plotTransform);
             g.reduceClipRegion (plot);
 
             const float omega = (skin == y2ktoy::ToySkin::chrome) ? 21.5f
@@ -678,18 +683,22 @@ namespace
             }
 
             // Compact, non-obstructive frequency + L/C/R pan (or % MONO) readout tag
-            if (freqPanTag.isNotEmpty() && pf.getWidth() > 96.0f && pf.getHeight() > 38.0f)
+            const auto screenPlot = getBounds().toNearestInt();
+            if (freqPanTag.isNotEmpty() && screenPlot.getWidth() > 96 && screenPlot.getHeight() > 38)
             {
-                constexpr int kTagW = 104;
+                juce::Graphics::ScopedSaveState upright (g);
+                if (! plotTransform.isIdentity())
+                    g.addTransform (plotTransform.inverted());
+                const auto probe = juce::Point<float> (clickX, curY).transformedBy (plotTransform);
+                const bool alignRight = probe.x > screenPlot.getCentreX();
+                const int kTagW = juce::jmin (104, screenPlot.getWidth() - 8);
                 constexpr int kTagH = 14;
-                const int tx = juce::jlimit (plot.getX() + 4, plot.getRight() - kTagW - 4,
-                                             juce::roundToInt (clickX) + ((clickX > pf.getCentreX()) ? -(kTagW + 8) : 10));
-                const int rawTy = (curY <= midY) ? (juce::roundToInt (curY) - kTagH - 6)
-                                                 : (juce::roundToInt (curY) + 6);
-                const int ty = juce::jlimit (plot.getY() + 3, plot.getBottom() - kTagH - 3, rawTy);
+                const int tx = juce::jlimit (screenPlot.getX() + 4, screenPlot.getRight() - kTagW - 4,
+                                             juce::roundToInt (probe.x) + (alignRight ? -(kTagW + 8) : 10));
+                const int rawTy = juce::roundToInt (probe.y) + (probe.y <= screenPlot.getCentreY() ? -kTagH - 6 : 6);
+                const int ty = juce::jlimit (screenPlot.getY() + 3, screenPlot.getBottom() - kTagH - 3, rawTy);
                 const juce::Rectangle<int> tagRc (tx, ty, kTagW, kTagH);
-                const auto just = (clickX > pf.getCentreX()) ? juce::Justification::centredRight
-                                                             : juce::Justification::centredLeft;
+                const auto just = alignRight ? juce::Justification::centredRight : juce::Justification::centredLeft;
                 const auto textCol = probeCol.interpolatedWith (PinkXP::readableInkOn (PinkXP::content), 0.32f)
                                          .withAlpha (0.94f * fade);
                 y2ktoy::drawInstrumentTag (g, skin, freqPanTag, tagRc, just, textCol, fade);
@@ -699,7 +708,7 @@ namespace
                 drawFixedSpark (g, sparks[(size_t) i], skin, leftCol, rightCol, fade);
         }
 
-        juce::Rectangle<float> getBounds() const override { return pf; }
+        juce::Rectangle<float> getBounds() const override { return pf.transformedBy (plotTransform); }
     };
 
     // ==========================================================
@@ -1129,11 +1138,12 @@ std::unique_ptr<ToyActor> makeStereoMapToyActor (juce::Point<float> clickPos,
                                                  juce::Colour leftOrPrimaryCol,
                                                  juce::Colour rightOrDangerCol,
                                                  const juce::String& freqPanTag,
-                                                 std::function<bool()> isSlowMo)
+                                                 std::function<bool()> isSlowMo,
+                                                 juce::AffineTransform plotTransform)
 {
     return std::make_unique<StereoMapToyActor> (clickPos, plot, isMonoMode, curveY,
                                                 leftOrPrimaryCol, rightOrDangerCol,
-                                                freqPanTag, std::move (isSlowMo));
+                                                freqPanTag, std::move (isSlowMo), plotTransform);
 }
 
 std::unique_ptr<ToyActor> makeStereoMapBeamActor (juce::Point<float> clickPos,

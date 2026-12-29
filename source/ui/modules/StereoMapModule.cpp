@@ -1,5 +1,6 @@
 #include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/StereoMapModule.h"
+#include "source/ui/modules/PlotOrientation.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
@@ -14,6 +15,12 @@
 
 namespace
 {
+    bool hasStereoMapLabelRoom (juce::Rectangle<int> canvas) noexcept
+    {
+        // The label gutters consume 52 x 38 px. Keep at least 28 x 22 px for the trace.
+        return canvas.getWidth() >= 80 && canvas.getHeight() >= 60;
+    }
+
     // ==========================================================
     // 亮度曲线（只作用于亮度，全程不参与声像计算）
     // ==========================================================
@@ -492,6 +499,20 @@ void StereoMapModule::setSmoothing (float mult)
     smoothingScale = juce::jlimit (0.2f, 3.0f, mult);
 }
 
+void StereoMapModule::setPlotOrientation (int direction, bool reverse)
+{
+    direction = juce::jlimit (0, 3, direction);
+    if (displayDirection == direction && reverseFrequency == reverse)
+        return;
+
+    displayDirection = direction;
+    reverseFrequency = reverse;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
+    buildGlSnapshot();
+    repaint();
+}
+
 void StereoMapModule::setPeakHold (bool on)
 {
     if (peakHoldEnabled == on) return;
@@ -552,6 +573,8 @@ juce::ValueTree StereoMapModule::saveModuleSpecificState() const
     s.setProperty ("fftScale", (int) fftScale, nullptr);
     s.setProperty ("style", (int) visualStyle, nullptr);
     s.setProperty ("freqRange", (int) freqRange, nullptr);
+    s.setProperty ("direction", displayDirection, nullptr);
+    s.setProperty ("freqOrder", (int) reverseFrequency, nullptr);
     s.setProperty ("smoothing", (double) smoothingScale, nullptr);
     s.setProperty ("peakHold", peakHoldEnabled, nullptr);
     s.setProperty ("cancelScale", (double) (cancelFullScale * 100.0f), nullptr);
@@ -563,6 +586,7 @@ juce::ValueTree StereoMapModule::saveModuleSpecificState() const
 
 void StereoMapModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
+    setPlotOrientation ((int) state.getProperty ("direction", 0), (int) state.getProperty ("freqOrder", 0) > 0);
     if (state.hasProperty ("mode"))
         setMode (state.getProperty ("mode").toString() == "cancel" ? Mode::cancel : Mode::pan);
     if (state.hasProperty ("fftMode"))
@@ -594,13 +618,11 @@ void StereoMapModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     out.push_back (ParamDef::choice ("mode", "Map mode",
         { "Pan", "Mono check" },
-        "Pan: where each frequency band sits in the stereo field - up = left, middle = centre, down = right. "
-        "Mono check: how much of each band survives when summed to mono - top is safe, bottom is heavy cancellation.")
+        "Pan shows the stereo position of each band. Mono check shows how much survives a mono mix.")
         .in ("View"));
     out.push_back (ParamDef::choice ("style", "Visual style",
         { "Curve", "Fill", "Columns" },
-        "Curve: classic clean stereo line. Fill: translucent ribbon from the baseline. "
-        "Columns: discrete per-band vertical bars.")
+        "Curve, filled ribbon or separate bars for each frequency band.")
         .in ("View"));
     out.push_back (ParamDef::choice ("colorMode", "Colour mode",
         y2k::palette::levelMeterLabels(),
@@ -613,9 +635,15 @@ void StereoMapModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Keep a slowly decaying outline of the widest stereo spread or worst mono cancellation per band.")
         .in ("View"));
     out.push_back (ParamDef::slider ("cancelScale", "Mono sensitivity", 20.0, 100.0, 5.0, " %",
-        "Cancellation depth that reaches the bottom of the chart. Lower zooms in on subtle phase loss.")
+        "Cancellation at full scale. Lower values reveal smaller phase losses.")
         .in ("View").when ([this] { return mode == Mode::cancel; }));
 
+    out.push_back (ParamDef::choice ("direction", "Display direction",
+        { "Upwards", "Downwards", "Leftwards", "Rightwards" },
+        "Choose which edge represents L in Pan or 100% in Mono check.").in ("Axis"));
+    out.push_back (ParamDef::choice ("freqOrder", "Frequency order",
+        { "Low to high", "High to low" },
+        "Choose whether frequencies rise or fall from left to right or bottom to top.").in ("Axis"));
     out.push_back (ParamDef::choice ("fftMode", "FFT mode",
         { "Multi-Res", "Fast Pan 1K", "Studio 2K", "Sub-Mono 8K" },
         "Multi-Res: phase-matched multi-band windows (accurate low-end mono check + fast high-frequency pan tracking). "
@@ -623,14 +651,14 @@ void StereoMapModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Axis"));
     out.push_back (ParamDef::choice ("fftScale", "FFT scale",
         { "Log", "Mel", "Linear" },
-        "How frequency is laid out left to right. Log gives every octave equal room, "
+        "How frequency is laid out along the frequency axis. Log gives every octave equal room, "
         "Mel follows pitch perception, Linear gives equal Hz per pixel.").in ("Axis"));
     out.push_back (ParamDef::choice ("freqRange", "Freq range",
         { "Full", "Music", "Vocal", "Bass" },
         "Zooms the frequency view: Full (20-20k Hz), Music (30-12k Hz), Vocal (80-8k Hz), or Bass (20-1k Hz).")
         .in ("Axis"));
     out.push_back (ParamDef::toggle ("showGrid", "Grid",
-        "Show horizontal reference baselines and vertical frequency grid lines.")
+        "Show reference lines and the frequency grid.")
         .in ("Axis"));
     out.push_back (ParamDef::toggle ("showLabels", "Labels",
         "Show L/C/R, mono %, and frequency labels. Turn OFF for a larger borderless stereo map.")
@@ -648,6 +676,8 @@ double StereoMapModule::getParamValue (const juce::String& id) const
     if (id == "fftMode")     return (double) (int) fftMode;
     if (id == "fftScale")    return (double) (int) fftScale;
     if (id == "freqRange")   return (double) (int) freqRange;
+    if (id == "direction")   return displayDirection;
+    if (id == "freqOrder")   return reverseFrequency ? 1.0 : 0.0;
     if (id == "showGrid")    return showGrid ? 1.0 : 0.0;
     if (id == "showLabels")  return showLabels ? 1.0 : 0.0;
     return 0.0;
@@ -664,6 +694,8 @@ void StereoMapModule::setParamValue (const juce::String& id, double v)
     else if (id == "fftMode")     setFftMode ((FftMode) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "fftScale")    setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
     else if (id == "freqRange")   setFreqRange ((FreqRange) juce::jlimit (0, 3, juce::roundToInt (v)));
+    else if (id == "direction")   setPlotOrientation (juce::roundToInt (v), reverseFrequency);
+    else if (id == "freqOrder")   setPlotOrientation (displayDirection, v >= 0.5);
     else if (id == "showGrid")    setShowGrid (v >= 0.5);
     else if (id == "showLabels")  setShowLabels (v >= 0.5);
 }
@@ -963,7 +995,7 @@ juce::Rectangle<int> StereoMapModule::getGlCanvasBounds (juce::Rectangle<int> co
 
 juce::Rectangle<int> StereoMapModule::getPlotBounds (juce::Rectangle<int> canvas) const
 {
-    if (! showLabels)
+    if (! showLabels || ! hasStereoMapLabelRoom (canvas))
         return canvas.reduced (6, 6);
     return canvas.reduced (26, 12).withTrimmedBottom (14);
 }
@@ -1048,7 +1080,8 @@ void StereoMapModule::buildGlSnapshot()
     snap->fxRect       = canvas;
     snap->snapToPixels = false;
 
-    const auto plot = getPlotBounds (canvas);
+    const y2k::PlotOrientation axes { getPlotBounds (canvas), displayDirection, reverseFrequency };
+    const auto plot = axes.logicalBounds();
     cachedBandCount = juce::jmax (64, plot.getWidth());
     if (plot.getWidth() > 4 && plot.getHeight() > 4)
     {
@@ -1066,6 +1099,7 @@ void StereoMapModule::buildGlSnapshot()
         {
             glStaticBgVerts_.clear();
             appendWellFrame (glStaticBgVerts_, canvas, PinkXP::content);
+            const auto frameEnd = glStaticBgVerts_.size();
 
             const float x0 = (float) plot.getX();
             const float x1 = (float) plot.getRight();
@@ -1118,6 +1152,8 @@ void StereoMapModule::buildGlSnapshot()
                 }
             }
 
+            // Keep the bevel in screen space. The cached grid is transformed only once.
+            axes.orientVertices (glStaticBgVerts_, frameEnd);
             glStaticBgCanvas_    = canvas;
             glStaticBgAppGen_    = curAppGen;
             glStaticBgGrid_      = showGrid;
@@ -1338,6 +1374,7 @@ void StereoMapModule::buildGlSnapshot()
                     snap->segments.push_back ({ start, count, Primitive::Triangles });
             }
         }
+        axes.orientVertices (snap->vertices, glStaticBgVerts_.size());
     }
 
     if (snap->segments.empty())
@@ -1348,14 +1385,41 @@ void StereoMapModule::buildGlSnapshot()
 
 void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas)
 {
-    const auto plot = getPlotBounds (canvas);
+    const auto screenPlot = getPlotBounds (canvas);
+    const y2k::PlotOrientation axes { screenPlot, displayDirection, reverseFrequency };
+    const auto plot = axes.logicalBounds();
     if (plot.getWidth() <= 8 || plot.getHeight() <= 8)
         return;
 
     // 绿幕：隐藏所有静态坐标轴/频率标签（悬停标尺仍保留）
-    if (! PinkXP::isChromaKeySkin() && showLabels)
+    if (! PinkXP::isChromaKeySkin() && showLabels && hasStereoMapLabelRoom (canvas))
     {
         const auto axisInk = PinkXP::readableInkOn (PinkXP::content);
+        // Map tick anchors, keeping glyphs upright. When the frequency axis is
+        // vertical it gets the left strip and the PAN / MONO labels move below.
+        auto drawValue = [&] (const juce::String& text, int y, juce::Colour ink)
+        {
+            const auto p = axes.toScreen ({ (float) plot.getX(), (float) y }).roundToInt();
+            const bool pan = mode == Mode::pan;
+            g.setColour (ink);
+            if (axes.swapped())
+            {
+                if (y == plot.getCentreY() && screenPlot.getWidth() < (pan ? 28 : 50))
+                    return;
+                g.drawText (text, p.x - 13, screenPlot.getBottom() + 7, 26, 12,
+                            juce::Justification::centred, false);
+            }
+            else
+            {
+                const int top = screenPlot.getY(), bottom = screenPlot.getBottom();
+                if (y == plot.getCentreY() && bottom - top < (pan ? 31 : 22))
+                    return;
+                const int ty = pan ? juce::jlimit (top - 2, bottom - 10, p.y - 6)
+                                   : juce::jmin (p.y - 5, bottom - 6);
+                g.drawText (text, screenPlot.getX() - (pan ? 18 : 25), ty, pan ? 14 : 24, pan ? 12 : 11,
+                            juce::Justification::centredRight, false);
+            }
+        };
         if (mode == Mode::pan)
         {
             const juce::Colour labelL = PinkXP::Craft::readableAccentOn (
@@ -1364,12 +1428,9 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
                 sampleRamp (makeSideRamp (rightSideAnchor (colorMode)), 0.72f), PinkXP::content, 3.8f);
 
             g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (10.f), juce::Font::bold));
-            g.setColour (labelL.withAlpha (0.88f));
-            g.drawText (y2k::tr ("L"), plot.getX() - 18, plot.getY() - 2, 14, 12, juce::Justification::centredRight, false);
-            g.setColour (axisInk.withAlpha (0.74f));
-            g.drawText (y2k::tr ("C"), plot.getX() - 18, plot.getCentreY() - 6, 14, 12, juce::Justification::centredRight, false);
-            g.setColour (labelR.withAlpha (0.88f));
-            g.drawText (y2k::tr ("R"), plot.getX() - 18, plot.getBottom() - 10, 14, 12, juce::Justification::centredRight, false);
+            drawValue (y2k::tr ("L"), plot.getY(), labelL.withAlpha (0.88f));
+            drawValue (y2k::tr ("C"), plot.getCentreY(), axisInk.withAlpha (0.74f));
+            drawValue (y2k::tr ("R"), plot.getBottom(), labelR.withAlpha (0.88f));
         }
         else
         {
@@ -1379,15 +1440,11 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
 
             g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::plain));
 
-            g.setColour (PinkXP::Craft::readableAccentOn (sampleRamp (sev, 0.10f), PinkXP::content, 3.8f).withAlpha (0.85f));
-            g.drawText (y2k::tr ("100%"), plot.getX() - 25, plot.getY() - 5, 24, 11,
-                        juce::Justification::centredRight, false);
-            g.setColour (axisInk.withAlpha (0.66f));
-            g.drawText (juce::String (midPct) + "%", plot.getX() - 25, plot.getCentreY() - 5, 24, 11,
-                        juce::Justification::centredRight, false);
-            g.setColour (PinkXP::Craft::readableAccentOn (sampleRamp (sev, 0.90f), PinkXP::content, 3.8f).withAlpha (0.88f));
-            g.drawText (juce::String (botPct) + "%", plot.getX() - 25, plot.getBottom() - 6, 24, 11,
-                        juce::Justification::centredRight, false);
+            drawValue (y2k::tr ("100%"), plot.getY(),
+                       PinkXP::Craft::readableAccentOn (sampleRamp (sev, 0.10f), PinkXP::content, 3.8f).withAlpha (0.85f));
+            drawValue (juce::String (midPct) + "%", plot.getCentreY(), axisInk.withAlpha (0.66f));
+            drawValue (juce::String (botPct) + "%", plot.getBottom(),
+                       PinkXP::Craft::readableAccentOn (sampleRamp (sev, 0.90f), PinkXP::content, 3.8f).withAlpha (0.88f));
         }
 
         g.setColour (axisInk.withAlpha (PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()) ? .89f : .64f));
@@ -1400,7 +1457,7 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
         {
             const float x = xForNorm (normFromFreq (f), plot);
             const int ix = juce::roundToInt (x);
-            if (ix - lastDrawnX < 24) continue;
+            if (ix - lastDrawnX < (axes.swapped() ? 12 : 24)) continue;
             lastDrawnX = ix;
             juce::String label;
             if (f >= 1000.0f)
@@ -1408,13 +1465,13 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
             else
                 label = juce::String ((int) f);
 
-            g.drawText (y2k::tr (label),
-                        ix - 14,
-                        plot.getBottom() + 2,
-                        28,
-                        12,
-                        juce::Justification::centred,
-                        false);
+            const auto tick = axes.toScreen ({ x, (float) plot.getBottom() }).roundToInt();
+            if (axes.swapped())
+                g.drawText (y2k::tr (label), screenPlot.getX() - 25, tick.y - 6, 24, 12,
+                            juce::Justification::centredRight, false);
+            else
+                g.drawText (y2k::tr (label), tick.x - 14, screenPlot.getBottom() + 2, 28, 12,
+                            juce::Justification::centred, false);
         }
     }
 
@@ -1526,19 +1583,22 @@ void StereoMapModule::drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> ca
     PinkXP::drawHoverRuler (g, canvas, hoverPos, readout);
 }
 
-// 悬停态读数：横轴频率 + 鼠标所在高度的纵轴坐标（与 Spectrum 的"频率 + dBFS"同构）
-juce::String StereoMapModule::makeCoordReadout (juce::Point<int> pos, juce::Rectangle<int> plot) const
+// Read the same canonical axes used by both renderers. The crosshair stays at the pointer.
+juce::String StereoMapModule::makeCoordReadout (juce::Point<int> pos, juce::Rectangle<int> screenPlot) const
 {
+    const y2k::PlotOrientation axes { screenPlot, displayDirection, reverseFrequency };
+    const auto plot = axes.logicalBounds();
     if (plot.getWidth() <= 1 || plot.getHeight() <= 1)
         return {};
 
-    const float freq = freqAt (normForX ((float) pos.x, plot));
+    const auto point = axes.toLogical (pos.toFloat());
+    const float freq = freqAt (normForX (point.x, plot));
 
     // 纵轴读数：PAN = 声像 ±1；MONO = 单声道兼容度（顶 100% / 底 0%，
     //   与倒置后的曲线高度同向 —— 越往下越糟）
     const juce::String yText = (mode == Mode::pan)
-        ? formatPan (panForY ((float) pos.y, plot))
-        : formatPercent (compatForY ((float) pos.y, plot));
+        ? formatPan (panForY (point.y, plot))
+        : formatPercent (compatForY (point.y, plot));
 
     juce::String text = PinkXP::formatFreqHz (freq) + "  " + yText;
 
@@ -1605,8 +1665,9 @@ bool StereoMapModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 
 void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 {
-    const auto canvas = canvasBounds();
-    const auto plot   = getPlotBounds (canvas);
+    const y2k::PlotOrientation axes { getPlotBounds (canvasBounds()), displayDirection, reverseFrequency };
+    const auto plot = axes.logicalBounds();
+    const auto point = axes.toLogical (hit.pos);
     if (plot.getWidth() < 8 || plot.getHeight() < 8)
         return;
 
@@ -1616,8 +1677,8 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     const float yMin = (float) plot.getY() + 1.0f;
     const float yMax = (float) plot.getBottom() - 1.0f;
     const bool  isMono = (mode == Mode::cancel);
-    const float freq   = freqAt (normForX (hit.pos.x, plot));
-    const int   idx    = bandIndexForX (hit.pos.x, plot);
+    const float freq   = freqAt (normForX (point.x, plot));
+    const int   idx    = bandIndexForX (point.x, plot);
     const bool  hasSignalAtClick = (idx >= 0
                                     && idx < (int) strengthByBand.size()
                                     && strengthByBand[(size_t) idx] > 0.02f);
@@ -1655,7 +1716,7 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 
         const float panVal = (hasSignalAtClick && idx < (int) panByBand.size())
                                  ? juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) idx])
-                                 : panForY (hit.pos.y, plot);
+                                 : panForY (point.y, plot);
         const int panPct = juce::roundToInt (std::abs (panVal) * 100.0f);
         if (panPct < 2)
             freqPanTag << "  C";
@@ -1694,7 +1755,7 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 
         const float keep = (hasSignalAtClick && idx < (int) cancelByBand.size())
                                ? (1.0f - juce::jlimit (0.0f, 1.0f, cancelByBand[(size_t) idx]))
-                               : juce::jlimit (0.0f, 1.0f, compatForY (hit.pos.y, plot));
+                               : juce::jlimit (0.0f, 1.0f, compatForY (point.y, plot));
         freqPanTag << "  " << formatPercent (keep) << " MONO";
     }
 
@@ -1705,9 +1766,9 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     };
 
     ctx.addModuleActorCapped (
-        makeStereoMapToyActor (hit.pos, plot, isMono, toyCurveScratch_,
+        makeStereoMapToyActor (point, plot, isMono, toyCurveScratch_,
                                leftOrPrimaryCol, rightOrDangerCol, freqPanTag,
-                               std::move (isSlowMo)),
+                               std::move (isSlowMo), axes.transform()),
         6);
 }
 
@@ -1726,9 +1787,14 @@ void StereoMapModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> ca
     if (! showGrid)
         return;
 
-    const auto plot = getPlotBounds (canvas);
+    const y2k::PlotOrientation axes { getPlotBounds (canvas), displayDirection, reverseFrequency };
+    const auto plot = axes.logicalBounds();
     if (plot.getWidth() <= 8 || plot.getHeight() <= 8)
         return;
+
+    juce::Graphics::ScopedSaveState state (g);
+    if (! axes.identity())
+        g.addTransform (axes.transform());
 
     const float x0 = (float) plot.getX();
     const float x1 = (float) plot.getRight();
@@ -2061,11 +2127,17 @@ void StereoMapModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int
     const auto canvas = canvasFromContent (contentBounds);
     drawBackground (g, canvas);
 
-    const auto plot = getPlotBounds (canvas);
+    const y2k::PlotOrientation axes { getPlotBounds (canvas), displayDirection, reverseFrequency };
+    const auto plot = axes.logicalBounds();
     const bool largeSw = ((juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight() > 400000);
     cachedBandCount = largeSw ? juce::jlimit (64, 256, plot.getWidth() / 4)
                               : juce::jmax (64, plot.getWidth());
-    drawCurve (g, plot);
+    {
+        juce::Graphics::ScopedSaveState state (g);
+        if (! axes.identity())
+            g.addTransform (axes.transform());
+        drawCurve (g, plot);
+    }
 
     PinkXP::Craft::drawCanvasFinishOverlay (g, canvas);
     paintGlOverlay (g, canvas);

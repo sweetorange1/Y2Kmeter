@@ -2904,7 +2904,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
 void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
-    if (body.getWidth() < 52.0f || body.getHeight() < 22.0f)
+    if (body.getWidth() < 52.0f || body.getHeight() < 20.0f)
         return;
 
     const bool drawStatic  = (pass != RenderPass::dynamicOnly);
@@ -2939,8 +2939,8 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
     const float H          = body.getHeight();
     const bool  withLabels = H >= 42.0f;
     const float spineH     = withLabels ? 12.0f : 3.0f;
-    const float tickH      = juce::jlimit (2.5f, 6.0f, H * 0.075f);
-    const float gap        = 2.5f;
+    const float tickH      = H < 25.0f ? 1.5f : juce::jlimit (2.5f, 6.0f, H * 0.075f);
+    const float gap        = H < 25.0f ? 1.0f : 2.5f;
     const float barH       = juce::jlimit (6.0f, 26.0f, (H - spineH - 2.0f * (tickH + gap)) * 0.45f);
     const float blockH     = spineH + 2.0f * (tickH + gap + barH);
 
@@ -3116,7 +3116,7 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
 void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
-    if (body.getWidth() < 52.0f || body.getHeight() < 22.0f)
+    if (body.getWidth() < 52.0f || body.getHeight() < 20.0f)
         return;
 
     const bool drawStatic  = (pass != RenderPass::dynamicOnly);

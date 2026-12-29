@@ -39,17 +39,58 @@ namespace
 
     inline BarRowLayout layoutBarRow (juce::Rectangle<int> row) noexcept
     {
-        BarRowLayout out;
-        out.labelRect = row.withWidth (juce::jmin (barLeftInset, row.getWidth()));
-        const int rightReserve = (row.getWidth() >= barLeftInset + barRightInset + 24)
-                                     ? barRightInset
-                                     : 0;
-        out.barRect = row.withTrimmedLeft (barLeftInset).withTrimmedRight (rightReserve);
-        if (rightReserve > 0)
-            out.valueRect = row.withTrimmedLeft (row.getWidth() - barReadoutW).withTrimmedRight (2);
-        else
-            out.valueRect = out.barRect.withTrimmedRight (4);
-        return out;
+        constexpr int fullWidth = barLeftInset + barRightInset + 24;
+        if (row.getWidth() >= fullWidth)
+            return { row.withWidth (barLeftInset),
+                     row.withTrimmedLeft (barLeftInset).withTrimmedRight (barRightInset),
+                     row.withTrimmedLeft (row.getWidth() - barReadoutW).withTrimmedRight (2) };
+
+        // In a narrow column put the caption and value above the meter when possible.
+        const int readout = juce::jmin (barReadoutW, row.getWidth() / 2);
+        if (row.getHeight() >= 26)
+        {
+            auto text = row.removeFromTop (12);
+            auto value = text.removeFromRight (readout);
+            return { text, row, value };
+        }
+
+        auto value = row.removeFromRight (readout);
+        auto label = row.removeFromLeft (juce::jlimit (0, barLeftInset, row.getWidth() - 18));
+        return { label, row, value };
+    }
+
+    inline bool useCompactDial (juce::Rectangle<int> area) noexcept
+    {
+        return area.getHeight() < 76 || area.getWidth() < 54;
+    }
+
+    inline juce::Rectangle<float> compactRail (juce::Rectangle<int> area) noexcept
+    {
+        auto cell = area.reduced (2);
+        return cell.getHeight() >= 23 ? cell.removeFromBottom (7).reduced (2, 1).toFloat()
+                                      : juce::Rectangle<float>();
+    }
+
+    template <typename Draw>
+    void drawPhaseDividers (juce::Rectangle<int> gonio, juce::Rectangle<int> dial,
+                            juce::Rectangle<int> width, juce::Rectangle<int> balance, Draw draw)
+    {
+        auto divide = [&] (auto first, auto second, float inset)
+        {
+            if (first.isEmpty() || second.isEmpty()) return;
+            if (second.getX() >= first.getRight())
+            {
+                const float x = .5f * (float) (first.getRight() + second.getX());
+                draw (x, first.getY() + inset, x, first.getBottom() - inset);
+            }
+            else
+            {
+                const float y = .5f * (float) (first.getBottom() + second.getY());
+                draw (first.getX() + inset, y, first.getRight() - inset, y);
+            }
+        };
+        divide (gonio, dial, 2.f);
+        divide (gonio.getUnion (dial), width.isEmpty() ? balance : width, 1.f);
     }
 
     inline juce::Rectangle<int> clampLabelRect (juce::Rectangle<int> r,
@@ -510,7 +551,7 @@ void PhaseModule::refreshBandSplit()
 
 // ----------------------------------------------------------
 // 区域划分（layoutContent / GL 快照 / overlay / 静态层共用同一份几何）
-//   四项全开：与旧 Phase 逐像素相同。
+//   常规尺寸保留横排仪表及底部条形，高窄改为叠排，扁宽把条形移至右列。
 // ----------------------------------------------------------
 PhaseModule::Areas PhaseModule::computeAreas (juce::Rectangle<int> rawContent) const
 {
@@ -522,48 +563,67 @@ PhaseModule::Areas PhaseModule::computeAreas (juce::Rectangle<int> rawContent) c
     if (content.isEmpty())
         return a;
 
-    const int barH = isThemeExclusive() && (items.corr || items.gonio)
-        ? juce::jlimit (12, 20, content.getHeight() / 5) : 20;
-    const int barGap  = 2;
+    const int w = content.getWidth(), h = content.getHeight();
     const bool hasUpper = items.gonio || items.corr;
-    const int  barRows  = (items.width ? 1 : 0) + (items.bal ? 1 : 0);
+    const int barRows = (items.width ? 1 : 0) + (items.bal ? 1 : 0);
+    constexpr int barGap = 2;
+    constexpr int plotGap = 8;
+    constexpr int meterGap = 6;
+    constexpr int fullBarWidth = barLeftInset + barRightInset + 24;
+    auto upper = content;
+    auto lower = content;
+    int rowH = 0;
 
-    juce::Rectangle<int> upper, lower;
-    if (hasUpper && barRows > 0)
+    if (barRows > 0)
     {
-        const int footer = barH * barRows + barGap * (barRows - 1);
-        upper = content.withTrimmedBottom(footer + 6);
-        lower = content.withTop(upper.getBottom() + 6);
-    }
-    else if (hasUpper)
-    {
-        upper = content;
-    }
-    else
-    {
-        // 只有条形：每条拉高一些并整体垂直居中，避免两条细线贴在顶端
-        const int rowH = juce::jlimit (barH, 44, (content.getHeight() - barGap * (barRows - 1)) / juce::jmax (1, barRows));
-        const int totalH = rowH * barRows + barGap * (barRows - 1);
-        lower = content.withTrimmedTop (juce::jmax (0, (content.getHeight() - totalH) / 2)).withHeight (totalH);
+        // A short panel gains the full plot height by using a separate meter column.
+        const int minPlots = (items.gonio ? h : 0) + (items.corr ? 80 : 0)
+                           + (items.gonio && items.corr ? plotGap : 0);
+        const bool side = hasUpper && (w >= 4 * h || h < 76 + barRows * 20 + meterGap)
+                         && w >= minPlots + meterGap + fullBarWidth;
+        const int gaps = barGap * (barRows - 1);
+        if (side)
+        {
+            const int plots = minPlots + (items.corr ? juce::jmax (0, 2 * h - 160) : 0);
+            upper = content.withWidth (juce::jmin (plots, w - meterGap - fullBarWidth));
+            lower = content.withLeft (upper.getRight() + meterGap);
+        }
+
+        if (! hasUpper || side)
+        {
+            rowH = juce::jlimit (0, 44, (h - gaps) / barRows);
+            lower = lower.withTrimmedTop ((h - gaps - rowH * barRows) / 2);
+        }
+        else
+        {
+            const int preferred = w < fullBarWidth && h >= 160 ? 28 : 20;
+            rowH = juce::jmin (juce::jlimit (10, preferred, h / 5), juce::jmax (0, (h - gaps) / barRows));
+            lower = content.withHeight (rowH * barRows + gaps).withBottomY (content.getBottom());
+            upper = content.withTrimmedBottom (lower.getHeight() + meterGap);
+        }
+        if (items.width)   a.width   = lower.removeFromTop (rowH);
+        if (items.bal)     a.balance = lower.withTrimmedTop (items.width ? barGap : 0).withHeight (rowH);
     }
 
     if (items.gonio && items.corr)
     {
-        const int gonioSize = juce::jmin(upper.getWidth() * 5 / 9, upper.getHeight());
-        a.gonio = upper.withWidth(gonioSize);
-        a.dial  = upper.withTrimmedLeft(gonioSize + 8);
+        const int available = upper.getHeight() - plotGap;
+        if (available >= 96 && available >= upper.getWidth() * 5 / 4)
+        {
+            // Keep the diamond square and the dial close to its readout even in a tall column.
+            const int dialHeight = juce::jmin (kDialReadoutReserve + 12 + w / 2, available / 2);
+            a.gonio = upper.withHeight (available - dialHeight);
+            a.dial = upper.withTrimmedTop (a.gonio.getHeight() + plotGap);
+        }
+        else
+        {
+            const int size = juce::jmin (upper.getWidth() * 5 / 9, upper.getHeight());
+            a.gonio = upper.withWidth (size);
+            a.dial = upper.withTrimmedLeft (size + plotGap);
+        }
     }
     else if (items.gonio) a.gonio = upper;
     else if (items.corr)  a.dial  = upper;
-
-    if (barRows > 0)
-    {
-        const int rowH = hasUpper ? barH
-                                  : juce::jlimit (barH, 44, (content.getHeight() - barGap * (barRows - 1)) / barRows);
-        int y = lower.getY();
-        if (items.width)   { a.width   = lower.withY (y).withHeight (rowH); y += rowH + barGap; }
-        if (items.bal)     { a.balance = lower.withY (y).withHeight (rowH); }
-    }
 
     return a;
 }
@@ -699,7 +759,7 @@ bool PhaseModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
         out.pos  = panelPos.toFloat();
         return true;
     }
-    if (areaDial.contains (panelPos))
+    if (areaDial.contains (panelPos) && (! useCompactDial (areaDial) || ! compactRail (areaDial).isEmpty()))
     {
         out.kind = 3;                 // 指针弹拨虚影
         out.rect = areaDial.toFloat();
@@ -731,6 +791,13 @@ void PhaseModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     }
     else if (hit.kind == 3)
     {
+        if (useCompactDial (hit.rect.toNearestInt()))
+        {
+            const auto rail = compactRail (hit.rect.toNearestInt());
+            if (! rail.isEmpty())
+                ctx.addModuleActorCapped (makeTrackOrbActor (rail, hit.pos, true), 6);
+            return;
+        }
         // 从点击角度弹拨虚影指针，欠阻尼弹簧弹回真实 smoothedCorr 角度
         const auto inner = hit.rect.toNearestInt().reduced (6);
         const float cx = (float) inner.getCentreX();
@@ -794,7 +861,7 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
     const auto areaBalance = areas.balance;
 
     // ---- Gonio 轴标签（绿幕不画，夹紧在凹槽内框里防贴边裁切）----
-    if (! chromaKey && ! areaGonio.isEmpty() && showGonioGrid && (! isThemeExclusive() || areaGonio.getWidth() >= 54))
+    if (! chromaKey && showGonioGrid && juce::jmin (areaGonio.getWidth(), areaGonio.getHeight()) >= 54)
     {
         auto inner = areaGonio.reduced (6);
         const auto safe = areaGonio.reduced (3);
@@ -820,7 +887,7 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
 
     drawCompactCorrelation (g, areaDial);
     // ---- Dial 刻度 + CORR 读数 ----
-    if (! areaDial.isEmpty())
+    if (! useCompactDial (areaDial))
     {
         auto inner = areaDial.reduced (6);
         const auto dialSafe = areaDial.reduced (3);
@@ -843,6 +910,7 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
                 };
                 for (auto& m : marks)
                 {
+                    if ((R < 25.f || areaDial.getWidth() < 76) && std::abs (m.v) == .5f) continue;
                     const float th = thetaFor (m.v);
                     const float px = cx - std::cos (th) * (R + 10.0f);
                     const float py = cy - std::sin (th) * (R + 10.0f);
@@ -879,8 +947,8 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
         if (! areaWidth.isEmpty())
         {
             const auto row = layoutBarRow (areaWidth);
-            if (! chromaKey)
-                PinkXP::drawCachedText (g, "WIDTH", row.labelRect, juce::Justification::centred,
+            if (! chromaKey && ! row.labelRect.isEmpty())
+                PinkXP::drawCachedText (g, row.labelRect.getWidth() < 36 ? "W" : "WIDTH", row.labelRect, juce::Justification::centred,
                                         9.0f, juce::Font::bold, labelInk);
             g.setColour (valueInk);
             g.setFont (PinkXP::getFont (9.0f, juce::Font::plain));
@@ -891,8 +959,8 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
         if (! areaBalance.isEmpty())
         {
             const auto row = layoutBarRow (areaBalance);
-            if (! chromaKey)
-                PinkXP::drawCachedText (g, "BAL", row.labelRect, juce::Justification::centred,
+            if (! chromaKey && ! row.labelRect.isEmpty())
+                PinkXP::drawCachedText (g, row.labelRect.getWidth() < 24 ? "B" : "BAL", row.labelRect, juce::Justification::centred,
                                         9.0f, juce::Font::bold, labelInk);
             g.setColour (valueInk);
             g.setFont (PinkXP::getFont (9.0f, juce::Font::plain));
@@ -915,7 +983,7 @@ namespace
     {
         using namespace y2k::exclusive;
         const auto ink = pigment (PinkXP::pink600);
-        if (! dial.isEmpty())
+        if (! useCompactDial (dial))
         {
             const auto face = dial.reduced (6);
             const float radius = juce::jmin (face.getWidth() * .46f, (float) face.getHeight() - kDialReadoutReserve);
@@ -966,13 +1034,14 @@ void PhaseModule::drawCompactCorrelation (juce::Graphics& g, juce::Rectangle<int
 {
     // The regular dial needs space for the scale and needle. Keep a bipolar
     // readout available down to the two-row layout.
-    if (! isThemeExclusive() || area.isEmpty() || (area.getHeight() >= 70 && area.getWidth() >= 34)) return;
+    if (area.isEmpty() || ! useCompactDial (area)) return;
     auto cell = area.reduced (2);
     if (cell.isEmpty()) return;
     const auto colour = y2k::exclusive::pigment (smoothedCorr < 0 ? PinkXP::accent2 : PinkXP::pink600, 4.5f);
     if (cell.getHeight() >= 23)
     {
-        auto rail = cell.removeFromBottom (7).reduced (2, 1).toFloat();
+        const auto rail = compactRail (area);
+        cell.removeFromBottom (7);
         if (! rail.isEmpty())
         {
             g.setColour (colour.withAlpha (.19f));
@@ -981,10 +1050,13 @@ void PhaseModule::drawCompactCorrelation (juce::Graphics& g, juce::Rectangle<int
             const float x = centre + rail.getWidth() * .5f * juce::jlimit (-1.f, 1.f, smoothedCorr);
             g.setColour (colour);
             g.fillRect (juce::jmin (x,centre), rail.getY(), std::abs (x-centre), rail.getHeight());
-            y2k::exclusive::head (g, {x,rail.getCentreY()}, 3.5f, colour, 0.f);
+            if (isThemeExclusive())
+                y2k::exclusive::head (g, {x,rail.getCentreY()}, 3.5f, colour, 0.f);
+            else
+                g.fillRect (x - 1.f, rail.getY() - 1.f, 2.f, rail.getHeight() + 2.f);
         }
     }
-    auto label = cell.getWidth() >= 76 ? y2k::tr ("CORR") + "  " : juce::String();
+    auto label = cell.getWidth() >= 76 && ! PinkXP::getSkinTokens().isChromaKey ? y2k::tr ("CORR") + "  " : juce::String();
     label += (smoothedCorr < 0.f ? "" : "+") + juce::String (smoothedCorr, 2);
     g.setColour (PinkXP::readableInkOn (phaseBackdropColour()));
     g.setFont (PinkXP::getFont (juce::jlimit (9.f, 16.f, cell.getHeight() * .70f), juce::Font::bold));
@@ -1123,22 +1195,9 @@ void PhaseModule::buildGlSnapshot()
         if (! chromaKey)
         {
             const auto sepCol = PinkXP::skinHairlineOn (PinkXP::content, 0.42f);
-            if (! areaGonio.isEmpty() && ! areaDial.isEmpty())
-            {
-                const float divX = 0.5f * (float) (areaGonio.getRight() + areaDial.getX());
-                appendGridLine (glStaticBgVerts_, divX, (float) areaGonio.getY() + 2.0f,
-                                divX, (float) areaGonio.getBottom() - 2.0f, false, sepCol);
-            }
-            const auto upperZone = (! areaGonio.isEmpty() && ! areaDial.isEmpty())
-                                       ? areaGonio.getUnion (areaDial)
-                                       : (! areaGonio.isEmpty() ? areaGonio : areaDial);
-            const auto lowerZone = ! areaWidth.isEmpty() ? areaWidth : areaBalance;
-            if (! upperZone.isEmpty() && ! lowerZone.isEmpty())
-            {
-                const float divY = 0.5f * (float) (upperZone.getBottom() + lowerZone.getY());
-                appendGridLine (glStaticBgVerts_, (float) content.getX() + 5.0f, divY,
-                                (float) content.getRight() - 5.0f, divY, false, sepCol);
-            }
+            drawPhaseDividers (areaGonio, areaDial, areaWidth, areaBalance,
+                               [&] (float x1, float y1, float x2, float y2)
+                               { appendGridLine (glStaticBgVerts_, x1, y1, x2, y2, false, sepCol); });
         }
 
         if (! areaGonio.isEmpty() && ! chromaKey && showGonioGrid)
@@ -1444,7 +1503,7 @@ void PhaseModule::buildGlSnapshot()
     }
 
     // ---- Correlation Dial ----
-    if (! areaDial.isEmpty())
+    if (! useCompactDial (areaDial))
     {
         auto inner = areaDial.reduced (6);
         if (inner.getWidth() > 8 && inner.getHeight() > 8)
@@ -2193,7 +2252,7 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
 // ----------------------------------------------------------
 void PhaseModule::drawCorrDial(juce::Graphics& g, juce::Rectangle<int> area) const
 {
-    if (area.isEmpty()) return;
+    if (useCompactDial (area)) return;
 
     auto inner = area.reduced(6);
     if (inner.getWidth() <= 8 || inner.getHeight() <= 8) return;
@@ -2552,22 +2611,9 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
     if (! tokens.isChromaKey)
     {
         const auto sepCol = PinkXP::skinHairlineOn (PinkXP::content, 0.42f);
-        if (! staticAreaGonio.isEmpty() && ! staticAreaDial.isEmpty())
-        {
-            const float divX = 0.5f * (float) (staticAreaGonio.getRight() + staticAreaDial.getX());
-            PinkXP::Craft::drawGridLine (sg, divX, (float) staticAreaGonio.getY() + 2.0f,
-                                         divX, (float) staticAreaGonio.getBottom() - 2.0f, false, sepCol);
-        }
-        const auto upperZone = (! staticAreaGonio.isEmpty() && ! staticAreaDial.isEmpty())
-                                   ? staticAreaGonio.getUnion (staticAreaDial)
-                                   : (! staticAreaGonio.isEmpty() ? staticAreaGonio : staticAreaDial);
-        const auto lowerZone = ! staticAreaWidth.isEmpty() ? staticAreaWidth : staticAreaBalance;
-        if (! upperZone.isEmpty() && ! lowerZone.isEmpty())
-        {
-            const float divY = 0.5f * (float) (upperZone.getBottom() + lowerZone.getY());
-            PinkXP::Craft::drawGridLine (sg, (float) localContent.getX() + 5.0f, divY,
-                                         (float) localContent.getRight() - 5.0f, divY, false, sepCol);
-        }
+        drawPhaseDividers (staticAreaGonio, staticAreaDial, staticAreaWidth, staticAreaBalance,
+                           [&] (float x1, float y1, float x2, float y2)
+                           { PinkXP::Craft::drawGridLine (sg, x1, y1, x2, y2, false, sepCol); });
     }
 
     // ---- Goniometer 静态层（菱形/十字/对角线 + 轴标签，位于统一外画布内）----
@@ -2643,7 +2689,7 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
                 }
             }
 
-            if (! isThemeExclusive() || staticAreaGonio.getWidth() >= 54)
+            if (juce::jmin (staticAreaGonio.getWidth(), staticAreaGonio.getHeight()) >= 54)
             {
                 const auto safe = staticAreaGonio.reduced(3);
                 sg.setColour (PinkXP::Millennium::Scale::axisInk (.85f));
@@ -2666,7 +2712,7 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
     }
 
     // ---- Correlation Dial 静态层（弧形轨 + 刻度 + 刻度/标题文字，位于统一外画布内）----
-    if (! staticAreaDial.isEmpty())
+    if (! useCompactDial (staticAreaDial))
     {
         auto inner = staticAreaDial.reduced(6);
         const auto dialSafe = staticAreaDial.reduced(3);
@@ -2914,6 +2960,7 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
             sg.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (8.f), juce::Font::plain));
             for (auto& m : marks)
             {
+                if ((R < 25.f || staticAreaDial.getWidth() < 76) && std::abs (m.v) == .5f) continue;
                 const float th = thetaFor(m.v);
                 const auto pOut = pointAt(th, R + 10.0f);
                 const int lx = tokens.pixelSnapped ? (juce::roundToInt(pOut.x) - 12) : ((int) pOut.x - 12);
@@ -2936,7 +2983,7 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
         const auto row = layoutBarRow (staticAreaWidth);
         sg.setColour(labelInk);
         sg.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-        sg.drawText(y2k::tr ("WIDTH"), row.labelRect,
+        sg.drawText(y2k::tr (row.labelRect.getWidth() < 36 ? "W" : "WIDTH"), row.labelRect,
                     juce::Justification::centred, false);
         PinkXP::Craft::drawPanelWell(sg, row.barRect,
                                      PinkXP::content.darker(0.05f), PinkXP::WellKind::trough);
@@ -2948,7 +2995,7 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
         const auto row = layoutBarRow (staticAreaBalance);
         sg.setColour(labelInk);
         sg.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-        sg.drawText(y2k::tr ("BAL"), row.labelRect,
+        sg.drawText(y2k::tr (row.labelRect.getWidth() < 24 ? "B" : "BAL"), row.labelRect,
                     juce::Justification::centred, false);
         const auto balBar = row.barRect;
         PinkXP::Craft::drawPanelWell(sg, balBar, PinkXP::content.darker(0.05f), PinkXP::WellKind::trough);

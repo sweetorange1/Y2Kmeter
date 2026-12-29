@@ -889,6 +889,28 @@ namespace
         return deg;
     }
 
+    // The unscaled stage is already wider than it is tall. Start expanding
+    // vertically sooner than horizontally, with no switch at square aspect.
+    struct AspectFit
+    {
+        explicit AspectFit (juce::Rectangle<int> bounds) noexcept
+        {
+            const float w = (float) juce::jmax (1, bounds.getWidth());
+            const float h = (float) juce::jmax (1, bounds.getHeight());
+            const auto ease = [] (float ratio)
+            {
+                const float t = juce::jlimit (0.f, 1.f, ratio);
+                return t * t * (3.f - 2.f * t);
+            };
+            wide = ease ((w / h - 1.85f) / 1.40f);
+            tall = ease ((h / w - 1.0f) / 0.80f);
+            extension = juce::jmax (wide, tall);
+            const float excess = juce::jmax (w / h - 1.85f, h / w - 1.0f);
+            eyeOffset = extension * juce::jlimit (0.f, 18.f, 1.4f * excess);
+        }
+        float wide, tall, extension, eyeOffset;
+    };
+
     inline float safeCameraPitch (float pitch) noexcept
     {
         return std::isfinite (pitch) ? juce::jlimit (8.0f, 78.0f, pitch) : 32.0f;
@@ -1079,6 +1101,7 @@ juce::ValueTree Spectrogram3DModule::saveModuleSpecificState() const
     s.setProperty ("fftScale",     (int) fftScale, nullptr);
     s.setProperty ("fftMode",      (int) fftMode, nullptr);
     s.setProperty ("freqRange",    freqRange, nullptr);
+    s.setProperty ("freqOrder",    (int) reverseFrequency, nullptr);
     s.setProperty ("showLabels",   showLabels, nullptr);
     if (! viewDragEnabled_)
         s.setProperty ("viewDrag", false, nullptr);
@@ -1149,6 +1172,7 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (state.hasProperty ("fftScale"))    fftScale      = y2k::fscale::fromIndex ((int) state.getProperty ("fftScale"));
     if (state.hasProperty ("fftMode"))     fftMode       = (FftMode) juce::jlimit (0, 3, (int) state.getProperty ("fftMode"));
     if (state.hasProperty ("freqRange"))   freqRange     = juce::jlimit (0, 3, (int) state.getProperty ("freqRange"));
+    reverseFrequency = (int) state.getProperty ("freqOrder", 0) > 0;
     if (state.hasProperty ("showLabels"))  showLabels    = (bool) state.getProperty ("showLabels");
     viewDragEnabled_ = (bool) state.getProperty ("viewDrag", true);
     if (! viewDragEnabled_ && draggingCamera_)
@@ -1230,6 +1254,9 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Colour"));
 
     // ---- Axis ----
+    out.push_back (ParamDef::choice ("freqOrder", "Frequency order",
+        { "Low to high", "High to low" },
+        "Choose whether frequencies rise or fall from left to right or bottom to top.").in ("Axis"));
     out.push_back (ParamDef::choice ("fftScale", "FFT scale",
         { "Log", "Mel", "Linear" },
         "How frequency is laid out along the 3D frequency axis. Log gives every octave equal room, "
@@ -1273,6 +1300,7 @@ double Spectrogram3DModule::getParamValue (const juce::String& id) const
     if (id == "speed")        return (double) pixelsPerSecond;
     if (id == "fftScale")     return (double) (int) fftScale;
     if (id == "freqRange")    return (double) freqRange;
+    if (id == "freqOrder")    return reverseFrequency ? 1.0 : 0.0;
     if (id == "showLabels")   return showLabels ? 1.0 : 0.0;
     if (id == "viewDrag")     return viewDragEnabled_ ? 1.0 : 0.0;
     return 0.0;
@@ -1328,6 +1356,7 @@ void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
     else if (id == "speed")       { pixelsPerSecond = juce::jlimit (10.0f, 200.0f, (float) v); return; }
     else if (id == "fftScale")    { fftScale = y2k::fscale::fromIndex (juce::roundToInt (v)); rebuildBinTiltGain(); }
     else if (id == "freqRange")   { freqRange = juce::jlimit (0, 3, juce::roundToInt (v)); rebuildBinTiltGain(); }
+    else if (id == "freqOrder")   { reverseFrequency = v >= 0.5; }
     else if (id == "showLabels")  { showLabels = (v >= 0.5); }
     else if (id == "viewDrag")    { setViewDragEnabled (v >= 0.5); return; }
     else return;
@@ -1534,14 +1563,32 @@ Spectrogram3DModule::CameraFit Spectrogram3DModule::computeCameraFit (juce::Rect
     cam.sinYaw   = std::sin (yawRad);
     cam.cosPitch = std::cos (pitchRad);
     cam.sinPitch = std::sin (pitchRad);
-    cam.camDist  = 3.70f;
+    const AspectFit aspect (plot);
+    // Give extra height to the time axis so peaks don't turn into tall
+    // spikes. Compensate yaw for the deeper stage to keep the frequency
+    // rail readable. Leave the user's camera controls and history intact.
+    if (aspect.tall > 0.f)
+    {
+        const float ratio = (float) plot.getHeight() / (float) juce::jmax (1, plot.getWidth());
+        cam.depthScale = 1.f + aspect.tall * juce::jmin (2.5f, std::sqrt (ratio) - 1.f);
+        cam.sinYaw /= cam.depthScale;
+        const float norm = std::hypot (cam.cosYaw, cam.sinYaw);
+        cam.cosYaw /= norm;
+        cam.sinYaw /= norm;
+    }
+    // Move the eye back on long strips, reducing the horizontal lean of tall
+    // peaks at the near corners. The mesh, voxel culling and labels share this eye.
+    cam.camDist = 3.70f + aspect.eyeOffset;
 
-    const float hBox = juce::jlimit (0.40f, 1.15f, 0.62f * juce::jlimit (0.55f, 1.45f, heightScale));
+    const float legacyH = juce::jlimit (0.40f, 1.15f, 0.62f * juce::jlimit (0.55f, 1.45f, heightScale));
+    // The maximum silk lift includes the arch and the wave displacement.
+    const float peakH = 0.78f * heightScale * 1.085f;
+    const float hBox = legacyH + aspect.extension * juce::jmax (0.f, peakH - legacyH);
     cam.pivotY = hBox * 0.34f;
     // Exact world-space pinhole eye point E = (eyeX, eyeY, eyeZ) corresponding to E_cam = (0, 0, -camDist)
     cam.eyeX   = -cam.camDist * cam.cosPitch * cam.sinYaw;
     cam.eyeY   =  cam.pivotY  + cam.camDist * cam.sinPitch;
-    cam.eyeZ   = -cam.camDist * cam.cosPitch * cam.cosYaw;
+    cam.eyeZ   = -cam.camDist * cam.cosPitch * cam.cosYaw / cam.depthScale;
 
     float minX =  1.0e9f, maxX = -1.0e9f;
     float minY =  1.0e9f, maxY = -1.0e9f;
@@ -1556,14 +1603,8 @@ Spectrogram3DModule::CameraFit Spectrogram3DModule::computeCameraFit (juce::Rect
         {
             for (float wz : zs)
             {
-                const float x1   = wx * cam.cosYaw - wz * cam.sinYaw;
-                const float z1   = wx * cam.sinYaw + wz * cam.cosYaw;
-                const float dy   = wy - cam.pivotY;
-                const float yCam =  dy * cam.cosPitch + z1 * cam.sinPitch;
-                const float zCam = -dy * cam.sinPitch + z1 * cam.cosPitch;
-                const float w    = cam.camDist / juce::jmax (0.75f, cam.camDist + zCam);
-                const float px   = x1 * w;
-                const float py   = -yCam * w;
+                float px, py;
+                cam.project (wx, wy, wz, px, py);
                 minX = juce::jmin (minX, px); maxX = juce::jmax (maxX, px);
                 minY = juce::jmin (minY, py); maxY = juce::jmax (maxY, py);
             }
@@ -1572,22 +1613,27 @@ Spectrogram3DModule::CameraFit Spectrogram3DModule::computeCameraFit (juce::Rect
 
     const float spanX = juce::jmax (0.10f, maxX - minX);
     const float spanY = juce::jmax (0.10f, maxY - minY);
-    const bool sideHeavy = (std::fabs (cam.sinYaw) > 0.72f) && showLabels && ! PinkXP::shouldHideModuleGuides();
-    const float padX = sideHeavy ? 34.0f : 12.0f;
-    const float availW = (float) juce::jmax (16, plot.getWidth() - (int) padX);
-    const float labelPadB = (showLabels && ! PinkXP::shouldHideModuleGuides()) ? 16.0f : 4.0f;
+    const bool labels = showLabels && ! PinkXP::shouldHideModuleGuides();
+    const float side = juce::jlimit (0.f, 1.f, (std::abs (cam.sinYaw) - .60f) / .24f);
+    const float padX = 12.f + (labels ? 22.f * side * side * (3.f - 2.f * side) : 0.f);
+    const float availW = juce::jmax (16.f, (float) plot.getWidth() - padX);
+    const float labelPadB = labels ? 16.0f : 4.0f;
     const float availH = (float) juce::jmax (16, plot.getHeight() - (int) labelPadB - 6);
 
     const float baseFit = 0.98f * juce::jmin (availW / spanX, availH / spanY);
-    cam.fitScale = baseFit * juce::jlimit (0.60f, 1.80f, camZoom);
+    // Fit the entire rotated volume along the long axis. Keep the shorter
+    // axis, zoom and all screen-space text independent of that adjustment.
+    const float zoom = juce::jlimit (0.60f, 1.80f, camZoom);
+    cam.fitX = (baseFit + aspect.wide * juce::jmax (0.f, 0.95f * availW / spanX - baseFit)) * zoom;
+    cam.fitY = (baseFit + aspect.tall * juce::jmax (0.f, 0.95f * availH / spanY - baseFit)) * zoom;
 
     // 缩放围绕三维舞台几何中心，不产生偏心漂移
     const float midRawX = 0.5f * (minX + maxX);
     const float midRawY = 0.5f * (minY + maxY);
     const float plotCx  = (float) plot.getX() + (float) plot.getWidth() * 0.5f;
     const float plotCy  = (float) plot.getY() + ((float) plot.getHeight() - labelPadB * 0.45f) * 0.5f + 2.0f;
-    cam.centerX = plotCx - midRawX * baseFit;
-    cam.centerY = plotCy - midRawY * baseFit;
+    cam.centerX = plotCx - midRawX * cam.fitX;
+    cam.centerY = plotCy - midRawY * cam.fitY;
 
     lastCamFit_ = cam;
     return cam;
@@ -2038,7 +2084,7 @@ void Spectrogram3DModule::drawStageFloorGrid (std::vector<float>& verts,
 
     const auto& tokens = PinkXP::getSkinTokens();
     const auto  craft  = resolveSkinCraftProfile (tokens, darkScene, colourMode);
-    const float frontZ = (cam.cosYaw >= 0.0f) ? -1.0f : 1.0f;
+    const float frontZ = cam.frontEdgeZ();
     const float farZ   = -frontZ;
     const float outDir = (frontZ < 0.0f) ? -1.0f : 1.0f;
 
@@ -2579,7 +2625,9 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
         || stageFloorCam_.sinYaw   != cam.sinYaw
         || stageFloorCam_.cosPitch != cam.cosPitch
         || stageFloorCam_.sinPitch != cam.sinPitch
-        || stageFloorCam_.fitScale != cam.fitScale
+        || stageFloorCam_.fitX     != cam.fitX
+        || stageFloorCam_.fitY     != cam.fitY
+        || stageFloorCam_.depthScale != cam.depthScale
         || stageFloorCam_.centerX  != cam.centerX
         || stageFloorCam_.centerY  != cam.centerY
         || stageFloorCam_.camDist  != cam.camDist
@@ -2707,8 +2755,10 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
             const auto& row = *rowPtr;
             for (int c = 0; c < kVoxCols; ++c)
             {
-                const int b0 = (c * numBins) / kVoxCols;
-                const int b1 = juce::jmax (b0 + 1, ((c + 1) * numBins) / kVoxCols);
+                // Mirror whole groups so a non-divisible bin count cannot shift peaks.
+                const int sourceCol = reverseFrequency ? kVoxCols - 1 - c : c;
+                const int b0 = (sourceCol * numBins) / kVoxCols;
+                const int b1 = juce::jmax (b0 + 1, ((sourceCol + 1) * numBins) / kVoxCols);
                 int maxIdx = 0;
                 for (int b = b0; b < b1 && b < numBins; ++b)
                 {
@@ -2728,7 +2778,7 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
 
                 // Vertical prisms on Y=0 have an exact separating-plane depth order determined solely by 2D (X, Z) distance to (eyeX, eyeZ)
                 const float dxEye = wx   - cam.eyeX;
-                const float dzEye = midZ - cam.eyeZ;
+                const float dzEye = (midZ - cam.eyeZ) * cam.depthScale;
                 const float dist2 = dxEye * dxEye + dzEye * dzEye;
 
                 voxelItems_.push_back ({ wx, x0, x1, z0, z1, wh, depthFrac, exitFade, dist2, (uint8_t) maxIdx });
@@ -3157,7 +3207,9 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
         for (int c = 0; c < gridCols; ++c)
         {
             const float wx    = colWx[(size_t) c];
-            const float hNorm = juce::jlimit (0.0f, 1.0f, activeH[c]);
+            // Apply display order after gain, peak aggregation and smoothing. Live
+            // and historical rows stay in ascending frequency order in memory.
+            const float hNorm = juce::jlimit (0.0f, 1.0f, activeH[reverseFrequency ? gridCols - 1 - c : c]);
 
             float wy = hNorm * hMaxWorld;
             if (floatLift)
@@ -4829,39 +4881,37 @@ void Spectrogram3DModule::mouseExit (const juce::MouseEvent& e)
     }
 }
 
-void Spectrogram3DModule::drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> canvas)
+float Spectrogram3DModule::frequencyAtProjection (const CameraFit& cam, juce::Point<float> pos) const noexcept
 {
-    if (! hoverActive || ! canvas.contains (hoverPos))
-        return;
-
-    const auto plot = canvas.reduced (2);
-    const auto cam  = computeCameraFit (plot);
-
     const double sampleRate = hub.getSampleRate();
     const double nyquist    = (sampleRate > 0.0) ? sampleRate * 0.5 : 24000.0;
     const double fMin       = (double) activeMinFreqHz();
     const double fMax       = juce::jmin ((double) activeMaxFreqHz(), nyquist * 0.95);
 
     // 在三维前沿频率轴 (Z = frontZ) 上求离鼠标最近的参数点 u ∈ [0, 1]
-    const float frontZ = (cam.cosYaw >= 0.0f) ? -1.0f : 1.0f;
-    float ax0, ay0, ax1, ay1;
-    cam.project (-1.18f, 0.0f, frontZ, ax0, ay0);
-    cam.project ( 1.18f, 0.0f, frontZ, ax1, ay1);
+    const float frontZ = cam.frontEdgeZ();
+    float ax0, ay0, ax1, ay1, scale0, scale1;
+    cam.project (-1.18f, 0.0f, frontZ, ax0, ay0, &scale0);
+    cam.project ( 1.18f, 0.0f, frontZ, ax1, ay1, &scale1);
     const float dx = ax1 - ax0, dy = ay1 - ay0;
     const float len2 = dx * dx + dy * dy;
     float u = 0.5f;
     if (len2 > 4.0f)
     {
-        const float mx = (float) (hoverPos.x - canvas.getX());
-        const float my = (float) (hoverPos.y - canvas.getY());
-        // 注意 computeCameraFit 输出在 canvas 局部或 panel 局部（plot 基于 contentBounds）
-        const float qx = (float) hoverPos.x;
-        const float qy = (float) hoverPos.y;
-        juce::ignoreUnused (mx, my);
-        u = juce::jlimit (0.0f, 1.0f, ((qx - ax0) * dx + (qy - ay0) * dy) / len2);
+        // The projected axis is not linear under yaw. Recover stage position
+        // using the same reciprocal depths that projected the label anchors.
+        const float t = juce::jlimit (0.0f, 1.0f, ((pos.x - ax0) * dx + (pos.y - ay0) * dy) / len2);
+        u = t * scale1 / ((1.0f - t) * scale0 + t * scale1);
     }
+    return (float) y2k::fscale::fromUnit (fftScale, frequencyAxisUnit (u), fMin, fMax);
+}
 
-    const float freqHz = (float) y2k::fscale::fromUnit (fftScale, (double) u, fMin, fMax);
+void Spectrogram3DModule::drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> canvas)
+{
+    if (! hoverActive || ! canvas.contains (hoverPos))
+        return;
+
+    const float freqHz = frequencyAtProjection (computeCameraFit (canvas.reduced (2)), hoverPos.toFloat());
     juce::String readout = PinkXP::formatFreqHz (freqHz);
     const juce::String note = PinkXP::noteNameForHz (freqHz);
     if (note.isNotEmpty())
@@ -4969,7 +5019,11 @@ void Spectrogram3DModule::renderToImage (juce::Rectangle<int> canvas)
                               ? 1800.0f
                               : ((areaF > 800000.0f) ? (isGlass ? 980.0f : 1120.0f)
                                                      : ((areaF > 500000.0f) ? 840.0f : 680.0f));
-    float scale         = juce::jmin (1.0f, diagRef / juce::jmax (diagRef, diag));
+    // Long strips can have few pixels across their short axis. Keep those
+    // pixels sharp while retaining the same area budget in either direction.
+    const AspectFit aspect (canvas.reduced (2));
+    const float regular = juce::jmin (1.0f, diagRef / juce::jmax (diagRef, diag));
+    float scale         = regular + aspect.extension * (1.f - regular);
     const float maxRasterPixels = offline
                                       ? 1350000.0f
                                       : ((areaF > 800000.0f)
@@ -5154,7 +5208,7 @@ void Spectrogram3DModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int
     const double fMin       = (double) activeMinFreqHz();
     const double fMax       = juce::jmin ((double) activeMaxFreqHz(), nyquist * 0.95);
 
-    const float frontZ = (cam.cosYaw >= -0.02f) ? -1.0f : 1.0f;
+    const float frontZ = cam.frontEdgeZ();
     const int minBw = (isCrt || isNeon) ? 30 : 25;
     const int bh    = 13;
 
@@ -5182,7 +5236,7 @@ void Spectrogram3DModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int
     {
         if ((double) l.hz < fMin || (double) l.hz > fMax) continue;
 
-        const float u  = (float) y2k::fscale::toUnit (fftScale, (double) l.hz, fMin, fMax);
+        const float u  = frequencyAxisUnit ((float) y2k::fscale::toUnit (fftScale, (double) l.hz, fMin, fMax));
         const float wx = (2.0f * u - 1.0f) * 1.18f;
         float sx, sy;
         cam.project (wx, 0.0f, frontZ, sx, sy);

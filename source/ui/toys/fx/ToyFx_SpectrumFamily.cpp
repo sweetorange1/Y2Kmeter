@@ -56,6 +56,7 @@ namespace
         juce::Rectangle<int>   canvas;
         juce::Rectangle<float> inner;
         float                  pluckX = 0.0f;
+        juce::AffineTransform  plotTransform;
         float                  pluckCurveY = 0.0f;
         std::array<float, kBins> curveY {};
         std::array<juce::Point<float>, kMaxHarmonics> harmonics {};
@@ -233,6 +234,8 @@ namespace
 
         void paint (juce::Graphics& g, ToyDirector&) override
         {
+            juce::Graphics::ScopedSaveState state (g);
+            if (! plotTransform.isIdentity()) g.addTransform (plotTransform);
             const float a = juce::jlimit (0.0f, 1.0f, 1.0f - age / ttl) * slowFade;
             if (a <= 0.01f)
                 return;
@@ -404,7 +407,7 @@ namespace
 
         juce::Rectangle<float> getBounds() const override
         {
-            return canvas.toFloat();
+            return canvas.toFloat().transformedBy (plotTransform);
         }
     };
 
@@ -832,9 +835,12 @@ std::unique_ptr<ToyActor> makeSpectrumPluckActor (juce::Point<float> clickPos,
                                                   juce::Rectangle<int> canvas,
                                                   const std::vector<float>& curveY,
                                                   const std::vector<juce::Point<float>>& harmonics,
-                                                  std::function<bool()> isSlowMo)
+                                                  std::function<bool()> isSlowMo,
+                                                  juce::AffineTransform plotTransform)
 {
-    return std::make_unique<SpectrumPluckActor> (clickPos, canvas, curveY, harmonics, std::move (isSlowMo));
+    auto actor = std::make_unique<SpectrumPluckActor> (clickPos, canvas, curveY, harmonics, std::move (isSlowMo));
+    actor->plotTransform = plotTransform;
+    return actor;
 }
 
 std::unique_ptr<ToyActor> makeSpectrogramBuoyActor (juce::Point<float> clickPos,

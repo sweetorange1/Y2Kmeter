@@ -114,6 +114,7 @@ protected:
 
 private:
     friend struct StereoMapRenderTest;
+    void setPlotOrientation (int direction, bool reverse);
     void computeStereoMap (float dtSec);
     void drawBackground (juce::Graphics& g, juce::Rectangle<int> canvas) const;
     void drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) const;
@@ -162,6 +163,8 @@ private:
     y2k::fscale::Scale fftScale = y2k::fscale::Scale::log;   // 构造默认 = 旧外观
     VisualStyle visualStyle = VisualStyle::curve;
     FreqRange   freqRange   = FreqRange::full;
+    int   displayDirection  = 0;       // Direction of L (Pan) or 100% (Mono check)
+    bool  reverseFrequency  = false;
     float smoothingScale    = 1.0f;    // 响应速度倍率（0.2..3.0）
     bool  peakHoldEnabled   = false;   // 峰值保持包络线
     float cancelFullScale   = 0.50f;   // MONO 满幅标定（0.20..1.00，默认 50%）

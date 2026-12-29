@@ -69,7 +69,7 @@ public:
     void        setContourMode (ContourMode m);
     ContourMode getContourMode() const noexcept { return contourMode; }
 
-    // ---- 声道视图（默认 Mono；L/R Mirror 为低频中轴蝴蝶镜像；L/R Split 为上下双轨）----
+    // ---- 声道视图（默认 Mono；L/R Mirror 默认低频居中，反序后高频居中）----
     enum class ChannelView : int
     {
         Mono     = 0,
@@ -216,6 +216,7 @@ private:
     bool  effectiveTexLinear() const noexcept;
     float warpAgeFromNewestU (float u01) const noexcept;
     double rowToFreqUnit (int r) const noexcept;
+    int   displayRow (int r) const noexcept;
     int   freqNeighborRow (int r) const noexcept;
     int   freqOppositeRow (int r) const noexcept;
     void  rowChannelBand (int r, int& outBandLo, int& outBandHi) const noexcept;
@@ -390,6 +391,7 @@ private:
 
     // ---- 用户可调参数 ----
     Direction          direction      = Direction::Left;
+    bool               reverseFreq    = false;
     ColourScheme       colourScheme   = ColourScheme::Theme;
     DisplayMode        displayMode    = DisplayMode::Sharp;
     ResolutionMode     resolutionMode = ResolutionMode::multiRes;

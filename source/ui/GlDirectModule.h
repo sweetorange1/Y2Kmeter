@@ -77,6 +77,7 @@ public:
         bool texDirty = false;
         bool texLinear = false;             // true = GL_LINEAR 平滑过滤，false = GL_NEAREST 像素风
         bool texTransposed = false;         // true = 列主序转置纹理（u=Y，v=X 环形列，单行连续 glTexSubImage2D）
+        bool texSwapXY = false;             // Display a column-major ring vertically without repacking the texture.
         bool texPremultiplied = false;      // true = 纹理已预乘 Alpha（GL_ONE, GL_ONE_MINUS_SRC_ALPHA 无暗边）
         bool texWrapRepeatT = false;        // true = GL_TEXTURE_WRAP_T 设 GL_REPEAT（环形滚动零接缝）
         juce::uint64 texDataGen = 0;        // 纹理内容/过滤/尺寸代次（0 表示未编号，非零与 glTexUploadedGen 配对）

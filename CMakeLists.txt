@@ -83,7 +83,7 @@ endif()
 #   · ON：只给 Y2Kmeter_Standalone 编入真实 Steamworks 后端（成就），
 #     必须配合独立的 binaryDir（见 CMakePresets 的 steam preset），
 #     **绝不能**在 cmake-build-release-visual-studio/ 里打开。
-#   · 打包脚本：build_steam.ps1（产物只写 dist-steam/）。
+#   · Windows: build_steam.ps1 / macOS: build_steam_macos.sh
 # ==========================================================
 option(Y2K_STEAM_BUILD "Build the Steam version (achievements + cloud). Never enable for installer builds." OFF)
 
@@ -1336,7 +1336,7 @@ if (WIN32 AND TARGET Y2Kmeter_Standalone)
 endif()
 
 # ==========================================================
-# Steamworks（仅 Y2K_STEAM_BUILD=ON，仅 Windows，仅 Standalone）
+# Steamworks（仅 Y2K_STEAM_BUILD=ON，Windows / macOS，仅 Standalone）
 #
 #   隔离保证：
 #     · 默认构建不进入本块 → 不编译后端、不链接 steam_api64.lib、
@@ -1352,47 +1352,70 @@ endif()
 #     对非 ASCII 路径偶发解析失败，因此这里把用得到的头文件 / .lib / .dll
 #     先复制到 ${CMAKE_BINARY_DIR}/steam_sdk（纯 ASCII）再使用。
 # ==========================================================
+if (APPLE)
+  # Reusing a bundle across channels can leave stale SDK files under Contents.
+  if (DEFINED Y2KM_MAC_STEAM_TREE AND
+      ((Y2KM_MAC_STEAM_TREE AND NOT Y2K_STEAM_BUILD) OR
+       (NOT Y2KM_MAC_STEAM_TREE AND Y2K_STEAM_BUILD)))
+    message(FATAL_ERROR "Use separate macOS build directories for Steam and the installer.")
+  endif()
+  set(Y2KM_MAC_STEAM_TREE "${Y2K_STEAM_BUILD}" CACHE INTERNAL "macOS Steam channel")
+endif()
 if (Y2K_STEAM_BUILD)
-  if (NOT WIN32)
-    message(FATAL_ERROR "Y2K_STEAM_BUILD 仅支持 Windows")
+  if (NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(FATAL_ERROR "Y2K_STEAM_BUILD supports Windows and macOS only")
   endif()
   if (NOT TARGET Y2Kmeter_Standalone)
     message(FATAL_ERROR "Y2K_STEAM_BUILD 需要 Y2Kmeter_Standalone 目标")
   endif()
 
   set(Y2KM_STEAM_SDK "" CACHE PATH "Steamworks SDK 根目录（含 public/ 与 redistributable_bin/）")
-  if (Y2KM_STEAM_SDK STREQUAL "")
+  if (Y2KM_STEAM_SDK STREQUAL "" AND WIN32)
     set(Y2KM_STEAM_SDK "I:/Steam相关/SteamSdk")
+  elseif (Y2KM_STEAM_SDK STREQUAL "")
+    set(Y2KM_STEAM_SDK "$ENV{Y2KM_STEAM_SDK}")
   endif()
 
   set(_steam_src_inc "${Y2KM_STEAM_SDK}/public/steam")
-  set(_steam_src_lib "${Y2KM_STEAM_SDK}/redistributable_bin/win64/steam_api64.lib")
-  set(_steam_src_dll "${Y2KM_STEAM_SDK}/redistributable_bin/win64/steam_api64.dll")
-
-  foreach(_f "${_steam_src_inc}/steam_api.h" "${_steam_src_lib}" "${_steam_src_dll}")
-    if (NOT EXISTS "${_f}")
-      message(FATAL_ERROR
-        "Steamworks SDK 文件缺失：${_f}\n"
-        "请检查 -DY2KM_STEAM_SDK=<SDK 根目录>（当前 '${Y2KM_STEAM_SDK}'）")
+  if (APPLE)
+    # Valve ships both slices with install name @loader_path/libsteam_api.dylib.
+    set(_steam_inc "${Y2KM_STEAM_SDK}/public")
+    set(_steam_lib "${Y2KM_STEAM_SDK}/redistributable_bin/osx/libsteam_api.dylib")
+    if (NOT EXISTS "${_steam_src_inc}/steam_api.h" OR NOT EXISTS "${_steam_lib}")
+      message(FATAL_ERROR "Set Y2KM_STEAM_SDK to the SDK containing public/steam and redistributable_bin/osx")
     endif()
-  endforeach()
+    execute_process(COMMAND /usr/bin/lipo "${_steam_lib}" -verify_arch ${CMAKE_OSX_ARCHITECTURES}
+                    COMMAND_ERROR_IS_FATAL ANY)
+    set_property(TARGET Y2Kmeter_Standalone PROPERTY SKIP_BUILD_RPATH TRUE)
+  else()
+    set(_steam_src_lib "${Y2KM_STEAM_SDK}/redistributable_bin/win64/steam_api64.lib")
+    set(_steam_src_dll "${Y2KM_STEAM_SDK}/redistributable_bin/win64/steam_api64.dll")
 
-  # ---- 复制到 ASCII 暂存目录（构建目录内，不进产物）----
-  set(_steam_stage "${CMAKE_BINARY_DIR}/steam_sdk")
-  file(MAKE_DIRECTORY "${_steam_stage}/public" "${_steam_stage}/lib")
-  # copy_directory 复制的是"目录内容"，结果固定为 <stage>/public/steam/*.h，
-  #   与官方 SDK 的 #include <steam/steam_api.h> 路径一致。
-  execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_steam_src_inc}" "${_steam_stage}/public/steam"
-    RESULT_VARIABLE _steam_copy_result)
-  if (NOT _steam_copy_result EQUAL 0)
-    message(FATAL_ERROR "复制 Steamworks 头文件失败：${_steam_src_inc}")
+    foreach(_f "${_steam_src_inc}/steam_api.h" "${_steam_src_lib}" "${_steam_src_dll}")
+      if (NOT EXISTS "${_f}")
+        message(FATAL_ERROR
+          "Steamworks SDK 文件缺失：${_f}\n"
+          "请检查 -DY2KM_STEAM_SDK=<SDK 根目录>（当前 '${Y2KM_STEAM_SDK}'）")
+      endif()
+    endforeach()
+
+    # ---- 复制到 ASCII 暂存目录（构建目录内，不进产物）----
+    set(_steam_stage "${CMAKE_BINARY_DIR}/steam_sdk")
+    file(MAKE_DIRECTORY "${_steam_stage}/public" "${_steam_stage}/lib")
+    # copy_directory 复制的是"目录内容"，结果固定为 <stage>/public/steam/*.h，
+    #   与官方 SDK 的 #include <steam/steam_api.h> 路径一致。
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_steam_src_inc}" "${_steam_stage}/public/steam"
+      RESULT_VARIABLE _steam_copy_result)
+    if (NOT _steam_copy_result EQUAL 0)
+      message(FATAL_ERROR "复制 Steamworks 头文件失败：${_steam_src_inc}")
+    endif()
+    file(COPY "${_steam_src_lib}" "${_steam_src_dll}" DESTINATION "${_steam_stage}/lib")
+
+    set(_steam_inc "${_steam_stage}/public")
+    set(_steam_lib "${_steam_stage}/lib/steam_api64.lib")
+    set(_steam_dll "${_steam_stage}/lib/steam_api64.dll")
   endif()
-  file(COPY "${_steam_src_lib}" "${_steam_src_dll}" DESTINATION "${_steam_stage}/lib")
-
-  set(_steam_inc "${_steam_stage}/public")
-  set(_steam_lib "${_steam_stage}/lib/steam_api64.lib")
-  set(_steam_dll "${_steam_stage}/lib/steam_api64.dll")
 
   target_compile_definitions(Y2Kmeter_Standalone PRIVATE Y2K_STEAM=1)
   target_include_directories(Y2Kmeter_Standalone PRIVATE "${_steam_inc}")
@@ -1413,23 +1436,31 @@ if (Y2K_STEAM_BUILD)
 
   target_link_libraries(Y2Kmeter_Standalone PRIVATE "${_steam_lib}")
 
-  add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_steam_dll}"
-            "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/steam_api64.dll"
-    COMMENT "Y2Kmeter[Steam]: copy steam_api64.dll"
-    VERBATIM
-  )
-
-  # 开发期专用：steam_appid.txt 放在构建产物目录，便于脱离 Steam 客户端调试。
-  #   ★ 只存在于 build-steam 产物目录，build_steam.ps1 打包时会显式排除。
-  set(Y2KM_STEAM_APPID_TXT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/steam_appid.txt")
-  if (EXISTS "${Y2KM_STEAM_APPID_TXT}")
+  if (APPLE)
     add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${Y2KM_STEAM_APPID_TXT}"
-              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/steam_appid.txt"
-      COMMENT "Y2Kmeter[Steam]: write dev-only steam_appid.txt (never shipped)"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_steam_lib}"
+              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/libsteam_api.dylib"
+      COMMENT "Y2Kmeter[Steam]: embed Steamworks beside the macOS executable"
+      VERBATIM)
+  else()
+    add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_steam_dll}"
+              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/steam_api64.dll"
+      COMMENT "Y2Kmeter[Steam]: copy steam_api64.dll"
       VERBATIM
     )
+
+    # 开发期专用：steam_appid.txt 放在构建产物目录，便于脱离 Steam 客户端调试。
+    #   ★ 只存在于 build-steam 产物目录，build_steam.ps1 打包时会显式排除。
+    set(Y2KM_STEAM_APPID_TXT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/steam_appid.txt")
+    if (EXISTS "${Y2KM_STEAM_APPID_TXT}")
+      add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${Y2KM_STEAM_APPID_TXT}"
+                "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/steam_appid.txt"
+        COMMENT "Y2Kmeter[Steam]: write dev-only steam_appid.txt (never shipped)"
+        VERBATIM
+      )
+    endif()
   endif()
 
   message(STATUS "Y2Kmeter: Steam build ENABLED  (SDK: ${Y2KM_STEAM_SDK})")
@@ -1506,15 +1537,22 @@ if (APPLE)
   if (TARGET Y2Kmeter_Standalone)
     y2km_copy_virtupet_into_bundle(Y2Kmeter_Standalone "Y2Kmeter.app")
 
-    set(Y2KM_WINAMP_DEMO_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo")
+    if (Y2K_STEAM_BUILD)
+      set(Y2KM_WINAMP_DEMO_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo_steam/Millennium CRT Showroom.mp3")
+      set(_demo_copy copy_if_different)
+      set_property(TARGET Y2Kmeter_Standalone APPEND PROPERTY LINK_DEPENDS "${Y2KM_WINAMP_DEMO_SRC}")
+    else()
+      set(Y2KM_WINAMP_DEMO_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo")
+      set(_demo_copy copy_directory)
+    endif()
     add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E rm -rf
               "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets/winamp_demo"
       COMMAND ${CMAKE_COMMAND} -E make_directory
-              "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets"
-      COMMAND ${CMAKE_COMMAND} -E copy_directory
-              "${Y2KM_WINAMP_DEMO_SRC}"
               "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets/winamp_demo"
+      COMMAND ${CMAKE_COMMAND} -E ${_demo_copy}
+              "${Y2KM_WINAMP_DEMO_SRC}"
+              "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets/winamp_demo/"
       COMMENT "Y2Kmeter: sync Winamp demo audio into Y2Kmeter.app/Contents/Resources/assets/winamp_demo"
       VERBATIM
     )
@@ -1621,12 +1659,18 @@ if (APPLE)
     # 5) Sign after resources are sealed. Developer builds of Standalone use
     # the same local identity as PKG builds when it exists in the keychain.
     if (tgt STREQUAL "Y2Kmeter_Standalone")
+      set(_sign_mode build)
+      if (Y2K_STEAM_BUILD)
+        set(_sign_mode steam)
+        set_property(TARGET ${tgt} APPEND PROPERTY LINK_DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_steam_entitlements.plist")
+      endif()
       set_property(TARGET ${tgt} APPEND PROPERTY LINK_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_sign.sh"
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_entitlements.plist")
       add_custom_command(TARGET ${tgt} POST_BUILD
         COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_sign.sh"
-                build "${Y2KM_MAC_SIGN_IDENTITY}" "$<TARGET_BUNDLE_DIR:${tgt}>"
+                "${_sign_mode}" "${Y2KM_MAC_SIGN_IDENTITY}" "$<TARGET_BUNDLE_DIR:${tgt}>"
         VERBATIM
       )
     else()
@@ -2045,6 +2089,16 @@ if (MSVC)
   target_compile_options(Y2Kmeter_workshop_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_workshop_test COMMAND Y2Kmeter_workshop_test)
+
+add_executable(Y2Kmeter_steam_macos_launch_test
+  tests/steam_macos_launch_test.cpp source/steam/Y2KSteam.cpp source/steam/Y2KWorkshop.cpp)
+target_compile_features(Y2Kmeter_steam_macos_launch_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_steam_macos_launch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if (MSVC)
+  target_compile_options(Y2Kmeter_steam_macos_launch_test PRIVATE /utf-8)
+  target_compile_definitions(Y2Kmeter_steam_macos_launch_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME Y2Kmeter_steam_macos_launch_test COMMAND Y2Kmeter_steam_macos_launch_test)
 
 # 示波器按住慢放独立页签/完全静止 + 扒谱可弹奏钢琴键正弦波与 Toybox 自动化单测
 add_executable(Y2Kmeter_osc_harmonic_test tests/osc_harmonic_test.cpp)

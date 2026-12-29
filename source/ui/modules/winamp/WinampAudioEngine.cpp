@@ -38,8 +38,14 @@ namespace
 
     juce::File installedDemo (const char* name)
     {
-        return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
-            .getParentDirectory().getChildFile ("assets/winamp_demo").getChildFile (name);
+        auto root = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+       #if JUCE_MAC
+        // The Steam app keeps assets in Contents/Resources, even when launched
+        // offline. Unbundled command-line tests use the directory by the binary.
+        if (y2k::steam::backendLinked() && root.getFileName() == "MacOS")
+            root = root.getParentDirectory().getChildFile ("Resources");
+       #endif
+        return root.getChildFile ("assets/winamp_demo").getChildFile (name);
     }
 
     float clampEqDb (float db) noexcept

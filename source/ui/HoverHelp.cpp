@@ -191,7 +191,7 @@ namespace y2k::help
             case ModuleType::stereoMap:
                 return make (name,
                     "Stereo image per frequency band.\n"
-                    "- PAN: where each band sits (up = left, down = right).\n"
+                    "- PAN: where each band sits between L and R.\n"
                     "- MONO: how much of each band survives a mono fold-down "
                     "(lower = more cancellation).\n"
                     "Press and hold for bullet time.\n"

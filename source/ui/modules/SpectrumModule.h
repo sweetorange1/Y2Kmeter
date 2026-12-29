@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include "source/ui/modules/ExclusiveSpectrumMotion.h"
+#include "source/ui/modules/PlotOrientation.h"
 #include <vector>
 #include "source/ui/GlDirectModule.h"
 #include "source/analysis/AnalyserHub.h"
@@ -147,8 +148,8 @@ public:
 
     // ---- Toybox（v3.0.0）：拨弦与音名（§8.3 / E.4.1）----
     juce::Rectangle<int> getToyCanvasBounds() const { return getCanvasBounds (getContentBounds()); }
-    float toyXToFreq (float x) const { return xToFreq (x, getToyCanvasBounds()); }
-    float toyReadDbAtX (float x) const;
+    float toyFrequencyAt (juce::Point<float> pos) const;
+    float toyReadDbAt (juce::Point<float> pos) const;
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
     void onToyInteractionEnabledChanged (bool enabled) override;
@@ -165,6 +166,13 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getCanvasBounds (getContentBounds()); }
 
 private:
+    int direction = y2k::PlotOrientation::up;
+    bool reverseFrequency = false;
+    y2k::PlotOrientation orientation (juce::Rectangle<int> canvas) const noexcept
+    {
+        return { canvas, direction, reverseFrequency };
+    }
+    void setOrientation (int newDirection, bool reverse);
 
     // ---- 数据处理 ----
     // 把 Hub 返回的 N 列线性幅度 → N 列 dBFS（Slope 补偿 + 上升快/下降慢平滑
@@ -327,6 +335,7 @@ private:
 
     // Static GL well + grid vertex prefix cache (self-keyed, 0 stale risk)
     std::vector<float>   glStaticBgVerts_;
+    size_t               glFrameFloats_ = 0;
     juce::Rectangle<int> glStaticBgCanvas_;
     juce::uint32         glStaticBgAppGen_    = 0;
     bool                 glStaticBgGrid_      = false;

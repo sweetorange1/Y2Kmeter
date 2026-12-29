@@ -720,6 +720,34 @@ HarmonicRollModule::PaneRects HarmonicRollModule::computePaneRects (juce::Rectan
 
     const bool wide = inner.getWidth() >= (int) ((float) inner.getHeight() * 1.05f);
 
+    // On strips the secondary split would cut the wheel and tuner below
+    // their drawing limits. Keep the wheel square and give the roll the rest.
+    const int length = wide ? inner.getWidth() : inner.getHeight();
+    const int breadth = wide ? inner.getHeight() : inner.getWidth();
+    const int minRoll = showRoll ? (wide ? 34 : 24) : 0;
+    const int minTuner = showTuner ? (wide ? 48 : 36) : 0;
+    const int usable = length - kDiv * (activeCount - 1);
+    if (showWheel && (length >= 3 * breadth || (activeCount == 3 && breadth < 96))
+        && usable >= minRoll + minTuner + 32)
+    {
+        const int wheel = juce::jmin (breadth, usable - minRoll - minTuner);
+        const int rest = usable - wheel;
+        const int tuner = ! showTuner ? 0 : ! showRoll ? rest
+            : juce::jlimit (minTuner, rest - minRoll, wide ? rest / 3 : juce::jmin (144, rest / 3));
+        auto remaining = inner;
+        auto take = [&] (int span, juce::Rectangle<int>& divider)
+        {
+            auto pane = wide ? remaining.removeFromLeft (span) : remaining.removeFromTop (span);
+            auto gap = wide ? remaining.removeFromLeft (kDiv) : remaining.removeFromTop (kDiv);
+            divider = wide ? gap.reduced (1, 2) : gap.reduced (2, 1);
+            return pane;
+        };
+        if (showRoll) p.roll = take (rest - tuner, p.divPrimary);
+        p.wheel = showTuner ? take (wheel, showRoll ? p.divSecondary : p.divPrimary) : remaining;
+        if (showTuner) p.tuner = remaining;
+        return p;
+    }
+
     if (activeCount == 2)
     {
         if (wide)
@@ -1860,7 +1888,7 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
 
 void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rectangle<int> pane) const
 {
-    if (pane.getWidth() < 32 || pane.getHeight() < 32)
+    if (pane.getWidth() < 24 || pane.getHeight() < 24)
         return;
 
     const auto clip      = pane.toFloat();
@@ -1872,7 +1900,7 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
 
     const float cx = clip.getCentreX();
     const float cy = clip.getCentreY();
-    const float maxR   = juce::jmax (16.0f, juce::jmin (clip.getWidth(), clip.getHeight()) * 0.44f);
+    const float maxR   = juce::jmin (clip.getWidth(), clip.getHeight()) * 0.44f;
     const float innerR = maxR * 0.30f;
     const float nodeR  = maxR * 0.74f;
 
@@ -2426,7 +2454,7 @@ void HarmonicRollModule::buildGlSnapshot()
     if (! wantsGlSnapshot())
         return;
     const auto canvas = canvasBounds();
-    if (canvas.getWidth() < 32 || canvas.getHeight() < 32)
+    if (canvas.getWidth() < 32 || canvas.getHeight() < 28)
         return;
 
     auto snap = beginGlSnapshot();
@@ -2452,7 +2480,7 @@ void HarmonicRollModule::paintRollOverlay (juce::Graphics& g, juce::Rectangle<in
     const int keyW   = keyStripWidthFor (pane);
     const float rowH = (float) pane.getHeight() / (float) numVis;
 
-    if (! chromaKey)
+    if (! chromaKey && rowH * 12.0f >= 11.0f)
     {
         for (int i = 0; i < numVis; ++i)
         {
@@ -2473,7 +2501,7 @@ void HarmonicRollModule::paintRollOverlay (juce::Graphics& g, juce::Rectangle<in
     if (showChord && pane.getWidth() >= 110)
     {
         const juce::String mainTxt = displayedLabel.isNotEmpty() ? displayedLabel : "--";
-        const bool showSub = displayedSubLabel.isNotEmpty() && pane.getWidth() >= 160;
+        const bool showSub = displayedSubLabel.isNotEmpty() && pane.getWidth() >= 160 && pane.getHeight() >= 40;
         const int boxW = showSub ? juce::jmin (128, pane.getWidth() - keyW - 14) : 56;
         const int boxH = showSub ? 32 : 20;
         const auto pill = juce::Rectangle<int> (pane.getRight() - boxW - 4, pane.getY() + 4, boxW, boxH);
@@ -2510,7 +2538,7 @@ void HarmonicRollModule::paintRollOverlay (juce::Graphics& g, juce::Rectangle<in
         const float rowMidY    = (float) pane.getBottom() - ((float) rowIdx + 0.5f) * rowH;
         const float hz         = y2k::harmonic::midiToFreq ((float) badgeMidi);
         const juce::String txt = midiToName (badgeMidi) + "  " + juce::String (hz, 1) + " Hz";
-        const int tw           = 98;
+        const int tw           = juce::jmin (98, pane.getWidth() - keyW - 10);
         const int tx           = juce::jmin (pane.getRight() - tw - 4, pane.getX() + keyW + 6);
         const int ty           = juce::jlimit (pane.getY() + 3, juce::jmax (pane.getY() + 3, pane.getBottom() - 19),
                                                juce::roundToInt (rowMidY - 8.0f));
@@ -2530,15 +2558,17 @@ void HarmonicRollModule::paintRollOverlay (juce::Graphics& g, juce::Rectangle<in
         const float normY = 1.0f - (float) (hoverPos.y - pane.getY()) / juce::jmax (1.0f, (float) pane.getHeight());
         const int hoveredMidi = juce::jlimit (loMidi, hiMidi, loMidi + (int) std::floor (normY * (float) numVis));
         const float hz = y2k::harmonic::midiToFreq ((float) hoveredMidi);
-        const juce::String txt = midiToName (hoveredMidi) + "  " + juce::String (hz, 1) + " Hz";
-        const int tw = 92;
+        const int tw = juce::jmin (92, pane.getWidth() - keyW - 8);
+        if (tw < 12) return;
+        const juce::String txt = tw < 58 ? midiToName (hoveredMidi)
+                                         : midiToName (hoveredMidi) + "  " + juce::String (hz, 1) + " Hz";
         const int tx = juce::jlimit (pane.getX() + keyW + 4, juce::jmax (pane.getX() + keyW + 4, pane.getRight() - tw - 4), hoverPos.x + 10);
         const int ty = juce::jlimit (pane.getY() + 4, juce::jmax (pane.getY() + 4, pane.getBottom() - 20), hoverPos.y - 18);
         const auto r = juce::Rectangle<int> (tx, ty, tw, 16);
         PinkXP::Craft::drawBadgePill (g, r, badge.fill, badge.border);
         g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::bold));
         g.setColour (badge.text);
-        g.drawText (txt, r, juce::Justification::centred, false);
+        g.drawFittedText (txt, r, juce::Justification::centred, 1);
     }
 }
 
@@ -2597,7 +2627,7 @@ void HarmonicRollModule::paintWheelOverlay (juce::Graphics& g, juce::Rectangle<i
 
 void HarmonicRollModule::paintTunerOverlay (juce::Graphics& g, juce::Rectangle<int> pane) const
 {
-    if (isThemeExclusive() && pane.getHeight()<61 && pane.getHeight()>=16 && pane.getWidth()>=34)
+    if (pane.getHeight()<61 && pane.getHeight()>=16 && pane.getWidth()>=34)
     {
         // Reserve a separate baseline for the pitch even at two-row height.
         auto row=pane.reduced(3,1);
@@ -2650,7 +2680,23 @@ void HarmonicRollModule::paintTunerOverlay (juce::Graphics& g, juce::Rectangle<i
                                                pane.getWidth() - pad * 2,
                                                juce::jmax (18, (int) ((float) h * (compact ? 0.30f : 0.36f))));
 
-    if (compact)
+    if (pane.getWidth() < 100)
+    {
+        // The LED and trace still use the full width. Keep their compact
+        // header readable without laying three 36px scale labels on top.
+        auto header = topArea;
+        g.setColour (mainCol);
+        g.setFont (PinkXP::getFont (12.f, juce::Font::bold));
+        const auto noteArea = header.removeFromTop (header.getHeight() * 3 / 5);
+        g.drawFittedText (noteTxt, noteArea, juce::Justification::centred, 1);
+        if (tunerValid)
+        {
+            g.setFont (PinkXP::getAxisFont (8.5f, juce::Font::bold));
+            g.drawFittedText ((cInt >= 0 ? "+" : "") + juce::String (cInt) + "c",
+                              header, juce::Justification::centred, 1);
+        }
+    }
+    else if (compact)
     {
         // Compact single-row header: Note on left, Hz + cents on right
         const int noteW = juce::jmin (62, topArea.getWidth() * 38 / 100);
@@ -2685,7 +2731,7 @@ void HarmonicRollModule::paintTunerOverlay (juce::Graphics& g, juce::Rectangle<i
 
 void HarmonicRollModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas)
 {
-    if (canvas.getWidth() < 32 || canvas.getHeight() < 32)
+    if (canvas.getWidth() < 32 || canvas.getHeight() < 28)
         return;
 
     const auto panes = computePaneRects (canvas);
@@ -2729,7 +2775,8 @@ int HarmonicRollModule::hitTestPianoKey (juce::Point<int> localPos,
     const float rowH = (float) panes.roll.getHeight() / (float) juce::jmax (1, numVis);
 
     const float fromBottom = (float) panes.roll.getBottom() - (float) localPos.y;
-    const int idx = juce::jlimit (0, numVis - 1, (int) std::floor (fromBottom / juce::jmax (0.5f, rowH)));
+    // On flat strips a semitone can occupy less than half a logical pixel.
+    const int idx = juce::jlimit (0, numVis - 1, (int) std::floor (fromBottom / rowH));
     const int midi = loMidi + idx;
 
     const float yBottom = (float) panes.roll.getBottom() - (float) idx * rowH;
@@ -2749,7 +2796,7 @@ int HarmonicRollModule::hitTestWheelPitchClass (juce::Point<int> localPos) const
     if (! showWheel)
         return -1;
     const auto panes = computePaneRects (canvasBounds());
-    if (panes.wheel.getWidth() < 36 || panes.wheel.getHeight() < 36 || ! panes.wheel.contains (localPos))
+    if (panes.wheel.getWidth() < 24 || panes.wheel.getHeight() < 24 || ! panes.wheel.contains (localPos))
         return -1;
 
     const float dx = (float) localPos.x - (float) panes.wheel.getCentreX();

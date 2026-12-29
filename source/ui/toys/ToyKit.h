@@ -240,14 +240,16 @@ std::unique_ptr<ToyActor> makeSpectrumPluckActor (juce::Point<float> clickPos,
                                                   juce::Rectangle<int> canvas,
                                                   const std::vector<float>& curveY,
                                                   const std::vector<juce::Point<float>>& harmonics,
-                                                  std::function<bool()> isSlowMo = {});
+                                                  std::function<bool()> isSlowMo = {},
+                                                  juce::AffineTransform plotTransform = {});
 
 // Waveform：贴合真实波形上下包络的双磷光扫描波前（单/双声道自适应，按住冻结时柔淡降速退让）
 std::unique_ptr<ToyActor> makeWaveformShockActor (juce::Point<float> clickPos,
                                                   juce::Rectangle<int> laneRect,
                                                   const std::vector<float>& envTopY,
                                                   const std::vector<float>& envBotY,
-                                                  std::function<bool()> isSlowMo = {});
+                                                  std::function<bool()> isSlowMo = {},
+                                                  juce::AffineTransform toScreen = {});
 
 // Spectrogram：四方向真实跟随瀑布流的十字声呐浮标（闭环瀑布里程锁定 0.00px 漂移；按住冻结时完全静止 0x 并柔淡退让）
 std::unique_ptr<ToyActor> makeSpectrogramBuoyActor (juce::Point<float> clickPos,
@@ -280,7 +282,8 @@ std::unique_ptr<ToyActor> makeStereoMapToyActor (juce::Point<float> clickPos,
                                                  juce::Colour leftOrPrimaryCol,
                                                  juce::Colour rightOrDangerCol,
                                                  const juce::String& freqPanTag,
-                                                 std::function<bool()> isSlowMo = {});
+                                                 std::function<bool()> isSlowMo = {},
+                                                 juce::AffineTransform plotTransform = {});
 
 // Phase Gonio：限制在 M/S 菱形内的荧光引力电子（四壁菱形反射 + 微火花）
 std::unique_ptr<ToyActor> makePhaseGonioOrbiterActor (juce::Point<float> clickPos,

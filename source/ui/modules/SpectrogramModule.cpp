@@ -342,6 +342,7 @@ juce::ValueTree SpectrogramModule::saveModuleSpecificState() const
     s.setProperty ("resolution",  (int) resolutionMode, nullptr);
     s.setProperty ("speed",       (double) pixelsPerSecond, nullptr);
     s.setProperty ("direction",   (int) direction, nullptr);
+    s.setProperty ("freqOrder",   (int) reverseFreq, nullptr);
     s.setProperty ("colour",      (int) colourScheme, nullptr);
     y2k::palette::savePaletteId (s, "paletteId", toPaletteId (colourScheme));
     s.setProperty ("fftScale",    (int) fftScale, nullptr);
@@ -398,6 +399,12 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
     {
         const auto d = (Direction) juce::jlimit (0, 3, (int) state.getProperty ("direction"));
         if (direction != d) { direction = d; gridInvalid = true; }
+    }
+    const bool reversed = (int) state.getProperty ("freqOrder", 0) > 0;
+    if (reverseFreq != reversed)
+    {
+        reverseFreq = reversed;
+        gradingChanged = true;
     }
     {
         y2k::palette::PaletteId pid = y2k::palette::PaletteId::theme;
@@ -581,7 +588,7 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
         .when ([this] { return usesTerrain(); }));
     out.push_back (ParamDef::choice ("channelView", "Channel view",
         { "L+R Merged", "L/R Mirror", "L/R Split" },
-        "L+R Merged sums L+R across the full height. L/R Mirror unfolds Left up and Right down from a shared bass equator. L/R Split stacks Left above Right.")
+        "Merge both channels, mirror them around a shared frequency axis, or show them separately. Frequency order applies within each channel.")
         .in ("Contour"));
     out.push_back (ParamDef::slider ("timeWarp", "Time warp", 0.0, 100.0, 5.0, " %",
         "Exponential acoustic fisheye along the time axis: stretches recent beats wide to reveal transient island shapes while compressing older history.")
@@ -603,7 +610,7 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
         "1K-8K: fixed single-window waterfall presets from fast drum transients to dense harmonics.")
         .in ("Image"));
     out.push_back (ParamDef::slider ("timeSmooth", "Time smooth", 0.0, 80.0, 5.0, " %",
-        "Smooths rapid horizontal flicker across columns while keeping note attacks crisp. 0% is raw frame-by-frame.")
+        "Smooth rapid changes over time while keeping attacks crisp. At 0%, each frame is shown as is.")
         .in ("Image"));
     out.push_back (ParamDef::toggle ("smooth", "Smooth pixels",
         "ON uses silky linear filtering for a modern HD look. OFF uses sharp nearest-neighbour pixels for a Y2K retro look.")
@@ -614,6 +621,10 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Image"));
 
     // ---- 频率轴与标尺 ----
+    out.push_back (ParamDef::choice ("freqOrder", "Frequency order",
+        { "Low to high", "High to low" },
+        "Choose whether frequencies rise or fall from left to right or bottom to top.")
+        .in ("Axis"));
     out.push_back (ParamDef::choice ("fftScale", "FFT scale",
         { "Log", "Mel", "Linear" },
         "How frequency is laid out along the frequency axis. Log gives every octave equal room, "
@@ -633,8 +644,7 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
     // ---- 滚动 ----
     out.push_back (ParamDef::choice ("direction", "Scroll direction",
         { "Leftwards", "Rightwards", "Upwards", "Downwards" },
-        "Which way the picture moves. Leftwards: new sound enters on the right (classic). "
-        "Upwards and Downwards turn the picture so time runs vertically and frequency runs left to right.")
+        "Set the scroll direction. New sound enters from the opposite side.")
         .in ("Scrolling"));
     out.push_back (ParamDef::slider ("speed", "Speed", 5.0, 120.0, 1.0, " px/s",
         "Scroll speed in pixels per second. Slower keeps a longer history on screen.")
@@ -644,6 +654,7 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
 double SpectrogramModule::getParamValue (const juce::String& id) const
 {
     if (id == "direction")  return (double) (int) direction;
+    if (id == "freqOrder")  return reverseFreq ? 1.0 : 0.0;
     if (id == "speed")      return (double) pixelsPerSecond;
     if (id == "shaper")     return (double) (int) displayMode;
     if (id == "resolution") return (double) (int) resolutionMode;
@@ -671,6 +682,12 @@ double SpectrogramModule::getParamValue (const juce::String& id) const
 void SpectrogramModule::setParamValue (const juce::String& id, double v)
 {
     if      (id == "direction")     setDirection ((Direction) juce::jlimit (0, 3, juce::roundToInt (v)));
+    else if (id == "freqOrder")
+    {
+        if (reverseFreq == (v >= 0.5)) return;
+        reverseFreq = v >= 0.5;
+        invalidateVisualGrading (false, false);
+    }
     else if (id == "speed")         setScrollSpeed ((float) v);
     else if (id == "shaper")        setDisplayMode ((DisplayMode) juce::jlimit (0, 2, juce::roundToInt (v)));
     else if (id == "resolution")    setResolutionMode ((ResolutionMode) juce::jlimit (0, 5, juce::roundToInt (v)));
@@ -1570,6 +1587,15 @@ void SpectrogramModule::rowChannelBand (int r, int& outBandLo, int& outBandHi) c
         outBandLo = half;
         outBandHi = rows - 1;
     }
+}
+
+// Flip each channel at rasterization, preserving its slot, history, tilt and smoothing state.
+int SpectrogramModule::displayRow (int r) const noexcept
+{
+    if (! reverseFreq) return r;
+    int lo, hi;
+    rowChannelBand (r, lo, hi);
+    return lo + hi - r;
 }
 
 int SpectrogramModule::freqNeighborRow (int r) const noexcept
@@ -3244,13 +3270,13 @@ void SpectrogramModule::buildGlSnapshot()
                     const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
                     const float t255 = (gridData[(size_t) (r * cols + c)] + rowOffset) * scale255;
                     const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                    dstCol[r] = lut[idx];
+                    dstCol[displayRow (r)] = lut[idx];
                 }
             }
             else
             {
                 for (int r = 0; r < rows; ++r)
-                    dstCol[r] = ringCellToArgb (r, c);
+                    dstCol[displayRow (r)] = ringCellToArgb (r, c);
             }
         };
 
@@ -3752,6 +3778,7 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
     {
         int bandLo = 0, bandHi = rows - 1;
         rowChannelBand (r, bandLo, bandHi);
+        const int destRow = displayRow (r);
         const bool mirroredBottom = (channelView == ChannelView::LrMirror && rows >= 4 && r >= rows / 2);
 
         const int rAbove = freqNeighborRow (r);
@@ -3887,11 +3914,11 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
             if (transposedHorizontal)
             {
                 const int colX = (direction == Direction::Left) ? q : (cols - 1 - q);
-                dstBase[(size_t) colX * (size_t) rows + (size_t) r] = argb;
+                dstBase[(size_t) colX * (size_t) rows + (size_t) destRow] = argb;
             }
             else
             {
-                const int x = rows - 1 - r;
+                const int x = rows - 1 - destRow;
                 const int uvRow = (direction == Direction::Up) ? (cols - 1 - q) : q;
                 dstBase[(size_t) uvRow * (size_t) outW + (size_t) x] = argb;
             }
@@ -3995,9 +4022,10 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
             return lut[idx];
         };
 
+        const int x = rows - 1 - displayRow (r);
         if (direction == Direction::Right)
         {
-            juce::uint32* const dstRow = dstBase + (size_t) (rows - 1 - r) * (size_t) outW;
+            juce::uint32* const dstRow = dstBase + (size_t) x * (size_t) outW;
             for (int tau = 0; tau < cols; ++tau)
             {
                 const int c = (writeCol + tau) % cols;
@@ -4006,7 +4034,6 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
         }
         else if (direction == Direction::Up)
         {
-            const int x = rows - 1 - r;
             for (int tau = 0; tau < cols; ++tau)
             {
                 const int c = (writeCol + tau) % cols;
@@ -4015,7 +4042,6 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
         }
         else // Direction::Down
         {
-            const int x = rows - 1 - r;
             for (int tau = 0; tau < cols; ++tau)
             {
                 const int c = (writeCol + tau) % cols;
@@ -4085,6 +4111,8 @@ void SpectrogramModule::hoverToFreqAndAge (juce::Rectangle<int> canvas, juce::Po
     if (outChannelTag != nullptr)
         *outChannelTag = chTag;
 
+    if (reverseFreq)
+        freqT = 1.0f - freqT;
     freqHz = (float) y2k::fscale::fromUnit (fftScale, juce::jlimit (0.0, 1.0, (double) freqT), fMin, fMax);
     const float spanPx     = isVertical() ? (float) canvas.getHeight() : (float) canvas.getWidth();
     const float linearAge  = juce::jlimit (0.0f, 1.0f, ageFrac);
@@ -4180,7 +4208,7 @@ void SpectrogramModule::drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> 
 
     float freqHz = 0.0f, secondsAgo = 0.0f;
     char chTag = 0;
-    hoverToFreqAndAge (canvas, hoverPos, freqHz, secondsAgo, &chTag);
+    hoverToFreqAndAge (canvas.reduced (2), hoverPos, freqHz, secondsAgo, &chTag);
 
     juce::String readout;
     if (chTag != 0)
@@ -4233,7 +4261,7 @@ void SpectrogramModule::redrawFullImage()
 
     for (int r = 0; r < rows; ++r)
     {
-        auto* row = (juce::PixelARGB*) bmp.getLinePointer (r);
+        auto* row = (juce::PixelARGB*) bmp.getLinePointer (displayRow (r));
         const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
         const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
         for (int c = 0; c < cols; ++c)
@@ -4272,7 +4300,7 @@ void SpectrogramModule::writeLatestColumnToImage()
 
     for (int r = 0; r < rows; ++r)
     {
-        auto* row = (juce::PixelARGB*) bmp.getLinePointer (r);
+        auto* row = (juce::PixelARGB*) bmp.getLinePointer (displayRow (r));
         for (int k = 0; k < nUpdate; ++k)
         {
             const int c = (justWrittenCol - k + cols) % cols;
@@ -4822,6 +4850,12 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
         }
     };
 
+    auto tickUnit = [&] (float hz)
+    {
+        const double t = y2k::fscale::toUnit (fftScale, (double) hz, fMin, fMax);
+        return reverseFreq ? 1.0 - t : t;
+    };
+
     if (channelView == ChannelView::Mono || rows < 4)
     {
         int lastPosPx = -10000;
@@ -4831,7 +4865,7 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
             if ((double) tk.hz <= fMin * 1.05 || (double) tk.hz >= fMax * 0.96)
                 continue;
 
-            const double t = y2k::fscale::toUnit (fftScale, (double) tk.hz, fMin, fMax);
+            const double t = tickUnit (tk.hz);
             const int posPx = isVertical()
                 ? canvas.getX() + (int) std::round (t * (double) canvas.getWidth())
                 : canvas.getY() + (int) std::round ((1.0 - t) * (double) canvas.getHeight());
@@ -4876,7 +4910,7 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
                 if ((double) tk.hz <= fMin * 1.05 || (double) tk.hz >= fMax * 0.96)
                     continue;
 
-                const double t = y2k::fscale::toUnit (fftScale, (double) tk.hz, fMin, fMax);
+                const double t = tickUnit (tk.hz);
                 double normPos = 0.0; // 0 = top/left, 1 = bottom/right
                 if (! isVertical())
                 {

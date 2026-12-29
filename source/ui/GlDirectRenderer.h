@@ -484,7 +484,7 @@ public:
         };
 
         auto drawTexQuad = [&] (GLuint tex, juce::Rectangle<int> target,
-                                float scrollU, float winW, bool transposed = false)
+                                float scrollU, float winW, bool transposed = false, bool swapXY = false)
         {
             const auto tl = hostComponent.getLocalPoint (&mod, juce::Point<int>());
             glActiveTexture (GL_TEXTURE0);
@@ -502,9 +502,11 @@ public:
                 texWindowUniform_->set (0.0f, 1.0f);
                 const float vL = scrollU;
                 const float vR = scrollU + winW;
+                const float uTR = swapXY ? 1.0f : 0.0f, vTR = swapXY ? vL : vR;
+                const float uBL = swapXY ? 0.0f : 1.0f, vBL = swapXY ? vR : vL;
                 const float q[24] = {
-                    x0, y0, 0.0f, vL,  x1, y0, 0.0f, vR,  x0, y1, 1.0f, vL,
-                    x1, y0, 0.0f, vR,  x1, y1, 1.0f, vR,  x0, y1, 1.0f, vL,
+                    x0, y0, 0.0f, vL,  x1, y0, uTR, vTR,  x0, y1, uBL, vBL,
+                    x1, y0, uTR, vTR,  x1, y1, 1.0f, vR,  x0, y1, uBL, vBL,
                 };
                 std::memcpy (quad, q, sizeof (quad));
             }
@@ -1047,7 +1049,8 @@ public:
                 {
                     if (snap->texPremultiplied)
                         glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-                    drawTexQuad (gpu.glTex, snap->texTargetRect, snap->texScrollU, snap->texWinW, snap->texTransposed);
+                    drawTexQuad (gpu.glTex, snap->texTargetRect, snap->texScrollU, snap->texWinW,
+                                 snap->texTransposed, snap->texSwapXY);
                     if (snap->texPremultiplied)
                         glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                     shader_->use();

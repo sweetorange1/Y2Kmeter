@@ -1,0 +1,23 @@
+"AppBuild"
+{
+    "AppID" "4972120"
+    "Desc" "Y2K Meter macOS universal - local mapping check"
+    "Preview" "1"
+    "ContentRoot" "content"
+    "BuildOutput" "preview"
+    "Depots"
+    {
+        "4972122"
+        {
+            "FileMapping"
+            {
+                "LocalPath" "*"
+                "DepotPath" "."
+                "recursive" "1"
+            }
+            "FileExclusion" "steam_appid.txt"
+            "FileExclusion" ".DS_Store"
+            "FileExclusion" "._*"
+        }
+    }
+}

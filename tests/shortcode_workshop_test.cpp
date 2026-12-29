@@ -31,6 +31,11 @@
 #include "source/ui/modules/StereoSpeakersModule.h"
 #include "source/ui/modules/LiquidChromeModule.h"
 #include "source/ui/modules/DynamicsModule.h"
+#include "source/ui/modules/SpectrumModule.h"
+#include "source/ui/modules/StereoMapModule.h"
+#include "source/ui/modules/WaveformModule.h"
+#include "source/ui/modules/SpectrogramModule.h"
+#include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/RecorderModule.h"
 #include "source/standalone/ClickThroughNoticeDialog.h"
 #include "PluginProcessor.h"
@@ -219,6 +224,53 @@ namespace
         for (auto id : { "style", "bandLowFloor", "bandMidFloor", "bandHighFloor", "bandGrid", "bandHighHz" })
             expect (bandCopy.getParamValue (id) == bands.getParamValue (id),
                     juce::String ("Imported band control ") + id);
+    }
+
+    void testPlotOrientationSharing()
+    {
+        using namespace y2k::preset;
+        auto pkg = makeRichSamplePackage();
+        auto hub = std::make_unique<AnalyserHub>();
+        hub->prepare (48000.0, 512);
+        hub->setExternalFrameClock (true);
+        SpectrumModule spectrum (*hub);
+        StereoMapModule stereo (*hub);
+        WaveformModule wave (*hub);
+        SpectrogramModule waterfall (*hub);
+        Spectrogram3DModule scene (*hub);
+        std::array<ModulePanel*, 5> panels { &spectrum, &stereo, &wave, &waterfall, &scene };
+        const auto base = pkg.layoutTree.getChild (0).createCopy();
+        const auto floating = pkg.floatingTree.getChild (0).createCopy();
+        pkg.layoutTree.removeAllChildren (nullptr);
+        pkg.floatingTree.removeAllChildren (nullptr);
+        for (auto* p : panels)
+        {
+            const auto type = moduleTypeToString (p->getModuleType());
+            if (p == &wave) p->setParamValue ("dual", 1);
+            p->setParamValue (p == &wave ? "swapChannels" : "freqOrder", 1);
+            for (bool detached : { false, true })
+            {
+                auto m = (detached ? floating : base).createCopy();
+                if (p != &scene) p->setParamValue ("direction", detached ? 2 : 3);
+                m.setProperty ("type", type, nullptr);
+                m.appendChild (p->savePersistentState(), nullptr);
+                (detached ? pkg.floatingTree : pkg.layoutTree).appendChild (m, nullptr);
+            }
+        }
+        const auto encoded = encodeDeskShortCode (pkg);
+        const auto copy = decodeDeskShortCode (encoded.code);
+        expect (encoded.ok && copy.isValid(), "Offline code carries all plot controls within the v1 state budget");
+        for (auto* p : panels)
+        for (bool detached : { false, true })
+        {
+            const auto type = moduleTypeToString (p->getModuleType());
+            const auto tree = detached ? copy.package.floatingTree : copy.package.layoutTree;
+            p->restorePersistentState (tree.getChildWithProperty ("type", type).getChildWithName ("state"));
+            expect ((p == &scene || p->getParamValue ("direction") == (detached ? 2 : 3))
+                    && (p != &wave || p->getParamValue ("dual") == 1)
+                    && p->getParamValue (p == &wave ? "swapChannels" : "freqOrder") == 1,
+                    juce::String (detached ? "Floating " : "Docked ") + type + " preserves orientation");
+        }
     }
 
     void testVuShortCode()
@@ -2287,6 +2339,7 @@ int main()
 
     testShortCodeCodecAndExtraction();
     testDeviceModuleSharing();
+    testPlotOrientationSharing();
     testVuShortCode();
     testFloatingThemeStyles();
     testZipPackUnpackAndSecurity();

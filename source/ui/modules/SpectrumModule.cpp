@@ -257,6 +257,8 @@ juce::ValueTree SpectrumModule::saveModuleSpecificState() const
                                           : fftScale == y2k::fscale::Scale::linear ? "linear"
                                                                                    : "log"), nullptr);
     s.setProperty("fillStyle",      (int) fillStyle, nullptr);
+    s.setProperty("direction",      direction, nullptr);
+    s.setProperty("freqOrder",      (int) reverseFrequency, nullptr);
     s.setProperty("colorMap",       (int) colorMap, nullptr);
     y2k::palette::savePaletteId (s, "paletteId", toPaletteId (colorMap));
     s.setProperty("energyContrast", (double) energyContrast, nullptr);
@@ -274,6 +276,7 @@ juce::ValueTree SpectrumModule::saveModuleSpecificState() const
 
 void SpectrumModule::restoreModuleSpecificState(const juce::ValueTree& state)
 {
+    setOrientation ((int) state.getProperty ("direction", 0), (int) state.getProperty ("freqOrder", 0) > 0);
     if (state.hasProperty("peakHold"))
         setPeakHoldEnabled((bool) state.getProperty("peakHold"));
     if (state.hasProperty("sharp"))
@@ -430,8 +433,16 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         { "Fill", "Outline", "Bar chart", "Glow", "Energy", "LED", "Mirrored" },
         "Fill: translucent curve fill. Outline: crisp trace with no fill. "
         "Bars: studio band bar chart with peak caps. Glow: neon double-halo curve. "
-        "Energy: MiniMeter-style vertical frequency-energy pillars. "
-        "LED: segmented retro LED brick stacks. Mirror: symmetrical vertical energy mirror.")
+        "Energy: MiniMeter-style energy pillars. "
+        "LED: segmented retro LED brick stacks. Mirror: symmetrical energy display.")
+        .in ("Style"));
+    out.push_back (ParamDef::choice ("direction", "Display direction",
+        { "Upwards", "Downwards", "Leftwards", "Rightwards" },
+        "Choose the direction in which the spectrum grows. Mirrored mode expands from the centre.")
+        .in ("Style"));
+    out.push_back (ParamDef::choice ("freqOrder", "Frequency order",
+        { "Low to high", "High to low" },
+        "Choose whether frequencies rise or fall from left to right or bottom to top.")
         .in ("Style"));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
         y2k::palette::standardVizLabels (),
@@ -490,15 +501,15 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Keep a slowly falling line at the highest level each frequency has reached.")
         .in ("Signal"));
     out.push_back (ParamDef::slider ("peakFall", "Peak fall rate", 2.0, 24.0, 1.0, " dB/s",
-        "How quickly the peak-hold line drops back down.")
+        "How quickly the peak-hold line decays.")
         .in ("Signal").when ([this] { return peakHoldEnabled; }));
 
     // ---- Group 3: Range（动态量程与倾斜）----
     out.push_back (ParamDef::slider ("floorDb", "Floor", -100.0, -40.0, 5.0, " dB",
-        "Bottom of the vertical dB scale. Raise it to zoom into loud program material; lower it to inspect quiet tails.")
+        "Minimum level on the dB scale. Raise it to focus on loud signals or lower it to see quiet tails.")
         .in ("Range"));
     out.push_back (ParamDef::slider ("ceilDb", "Ceiling", -24.0, 6.0, 2.0, " dB",
-        "Top of the vertical dB scale. Lowering Ceiling zooms in vertically on quieter signals.")
+        "Maximum level on the dB scale. Lower it to see quieter signals in more detail.")
         .in ("Range"));
     out.push_back (ParamDef::slider ("slope", "Slope", 0.0, 12.0, 0.5, " dB/oct",
         "Tilts the curve up towards the highs, 1 kHz is the pivot. 4.5 dB/oct (default) makes "
@@ -508,15 +519,15 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
     // ---- Group 4: Axis（频率轴与标尺）----
     out.push_back (ParamDef::choice ("fftScale", "FFT scale",
         { "Log", "Mel", "Linear" },
-        "How frequency is laid out left to right. Log: every octave is equally wide. "
-        "Mel: follows pitch perception. Linear: equal Hz per pixel, so highs get most of the room.")
+        "How frequency is laid out along the frequency axis. Log gives every octave equal room, "
+        "Mel follows pitch perception, Linear gives equal Hz per pixel.")
         .in ("Axis"));
     out.push_back (ParamDef::choice ("freqRange", "Freq range",
         { "Full", "Music", "Vocal", "Bass" },
         "Zooms the frequency view: Full (20-20k Hz), Music (30-12k Hz), Vocal (80-8k Hz), or Bass (20-1k Hz).")
         .in ("Axis"));
     out.push_back (ParamDef::toggle ("showGrid", "Grid",
-        "Show horizontal dB and vertical frequency reference lines.")
+        "Show dB and frequency reference lines.")
         .in ("Axis"));
     out.push_back (ParamDef::toggle ("showLabels", "Labels",
         "Show dB and Hz axis labels. Turn OFF for a larger borderless spectrum.")
@@ -526,6 +537,8 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
 double SpectrumModule::getParamValue (const juce::String& id) const
 {
     if (id == "fillStyle")      return (double) (int) fillStyle;
+    if (id == "direction")      return direction;
+    if (id == "freqOrder")      return reverseFrequency ? 1.0 : 0.0;
     if (id == "colorMap")       return (double) specColorMapToUiIndex (colorMap);
     if (id == "energyContrast") return (double) energyContrast;
     if (id == "barBands")       return (double) (int) barBands;
@@ -549,6 +562,8 @@ double SpectrumModule::getParamValue (const juce::String& id) const
 void SpectrumModule::setParamValue (const juce::String& id, double v)
 {
     if      (id == "fillStyle")      setFillStyle ((FillStyle) juce::jlimit (0, 6, juce::roundToInt (v)));
+    else if (id == "direction")      setOrientation (juce::roundToInt (v), reverseFrequency);
+    else if (id == "freqOrder")      setOrientation (direction, v >= 0.5);
     else if (id == "colorMap")       setColorMap (specColorMapFromUiIndex (juce::roundToInt (v)));
     else if (id == "energyContrast") setEnergyContrast ((float) v);
     else if (id == "barBands")       setBarBands ((BarBands) juce::jlimit (0, 3, juce::roundToInt (v)));
@@ -611,6 +626,23 @@ void SpectrumModule::themeExclusiveChanged()
     barPeakDb.clear();
     lastSettledSilentKey_ = 0;
     curve_cache_dirty_ = true;
+    buildGlSnapshot();
+    requestGlFrameOnly();
+    repaint();
+}
+
+void SpectrumModule::setOrientation (int newDirection, bool reverse)
+{
+    newDirection = juce::jlimit (0, 3, newDirection);
+    if (direction == newDirection && reverseFrequency == reverse) return;
+    const bool axisChanged = (direction >= 2) != (newDirection >= 2);
+    direction = newDirection;
+    reverseFrequency = reverse;
+    staticLayerBounds_ = {};
+    glStaticBgCanvas_ = {};
+    lastSettledSilentKey_ = 0;
+    if (axisChanged && curveMode != CurveMode::smooth)
+        rebuildDisplay();
     buildGlSnapshot();
     requestGlFrameOnly();
     repaint();
@@ -927,9 +959,17 @@ float SpectrumModule::dbToY(float db, juce::Rectangle<int> canvas) const
 // ----------------------------------------------------------
 // Toybox：拨弦与音名 + dB 读数（E.4.1）
 // ----------------------------------------------------------
-float SpectrumModule::toyReadDbAtX (float x) const
+float SpectrumModule::toyFrequencyAt (juce::Point<float> pos) const
 {
-    const auto canvas = getToyCanvasBounds();
+    const auto plot = orientation (getToyCanvasBounds());
+    return xToFreq (plot.toLogical (pos).x, plot.logicalBounds());
+}
+
+float SpectrumModule::toyReadDbAt (juce::Point<float> pos) const
+{
+    const auto plot = orientation (getToyCanvasBounds());
+    const auto canvas = plot.logicalBounds();
+    const float x = plot.toLogical (pos).x;
     const int N = (int) smoothedDb.size();
     if (N <= 0 || canvas.getWidth() <= 0)
         return -144.0f;
@@ -991,7 +1031,8 @@ bool SpectrumModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 
 void SpectrumModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 {
-    const auto canvas = getToyCanvasBounds();
+    const auto plot = orientation (getToyCanvasBounds());
+    const auto canvas = plot.logicalBounds();
     const auto inner  = canvas.reduced (3);
     if (inner.getWidth() < 8 || inner.getHeight() < 8)
         return;
@@ -1037,7 +1078,7 @@ void SpectrumModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     }
 
     // 计算真实 2f / 3f / 4f 泛音节点（严格尊重当前 fftScale 频率轴刻度）
-    const float baseFreq = toyXToFreq (hit.pos.x);
+    const float baseFreq = toyFrequencyAt (hit.pos);
     std::vector<juce::Point<float>> harmonics;
     harmonics.reserve (3);
     for (int m = 2; m <= 4; ++m)
@@ -1055,7 +1096,8 @@ void SpectrumModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         return safe != nullptr && safe->bulletTimeActive;
     };
 
-    ctx.addModuleActorCapped (makeSpectrumPluckActor (hit.pos, canvas, curveY, harmonics, std::move (isSlowMo)), 6);
+    ctx.addModuleActorCapped (makeSpectrumPluckActor (plot.toLogical (hit.pos), canvas, curveY, harmonics,
+                                                     std::move (isSlowMo), plot.transform()), 6);
 }
 
 // ----------------------------------------------------------
@@ -1428,7 +1470,7 @@ void SpectrumModule::processBinSeries (const juce::Array<float>& mags, double hz
     }
 
     // ---- 画布像素映射（与绘制时 inner = canvas.reduced(2) 一致）----
-    const auto  canvas  = getCanvasBounds (getContentBounds());
+    const auto  canvas  = orientation (getCanvasBounds (getContentBounds())).logicalBounds();
     const float innerX0 = (float) canvas.getX() + 2.0f;
     const float innerW  = (float) juce::jmax (1, canvas.getWidth() - 4);
 
@@ -1539,7 +1581,7 @@ void SpectrumModule::processPointSeries (const juce::Array<float>& mags,
         return;
     }
 
-    const auto  canvas  = getCanvasBounds (getContentBounds());
+    const auto  canvas  = orientation (getCanvasBounds (getContentBounds())).logicalBounds();
     const float innerX0 = (float) canvas.getX() + 2.0f;
     const float innerW  = (float) juce::jmax (1, canvas.getWidth() - 4);
     auto xOfHz = [&] (float f) noexcept { return innerX0 + unitOfHz (f) * innerW; };
@@ -1771,7 +1813,9 @@ void SpectrumModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
         {
             juce::Graphics::ScopedSaveState ss (g);
             g.reduceClipRegion (canvas.reduced (2));
-            drawCurves (g, canvas);
+            const auto plot = orientation (canvas);
+            if (! plot.identity()) g.addTransform (plot.transform());
+            drawCurves (g, plot.logicalBounds());
         }
         PinkXP::Craft::drawCanvasFinishOverlay (g, canvas);
         drawAxisLabels (g, canvas);
@@ -2039,7 +2083,9 @@ void SpectrumModule::buildGlSnapshot()
     if (! wantsGlSnapshot())
         return;   // v2.9.5：浮动态跳过
 
-    const auto canvas = getCanvasBounds (getContentBounds());
+    const auto screen = getCanvasBounds (getContentBounds());
+    const auto plot = orientation (screen);
+    const auto canvas = plot.logicalBounds();
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8)
         return;
 
@@ -2050,10 +2096,10 @@ void SpectrumModule::buildGlSnapshot()
     // 曲线与斜线轨迹保持平滑抗锯齿（Pixel XP 工艺体现在 0px 边框、锐利柱/LED 砖块与字体上）
     snap->snapToPixels    = false;
     snap->renderToLogical = true;
-    snap->logicalW        = canvas.getWidth();
-    snap->logicalH        = canvas.getHeight();
-    snap->canvasLocal     = canvas;
-    snap->fxRect          = canvas;
+    snap->logicalW        = screen.getWidth();
+    snap->logicalH        = screen.getHeight();
+    snap->canvasLocal     = screen;
+    snap->fxRect          = screen;
 
     auto inner = canvas.reduced (2);
 
@@ -2069,7 +2115,8 @@ void SpectrumModule::buildGlSnapshot()
         || glStaticBgFreqRange_ != freqRange)
     {
         glStaticBgVerts_.clear();
-        appendWellFrame (glStaticBgVerts_, canvas, PinkXP::content);
+        appendWellFrame (glStaticBgVerts_, screen, PinkXP::content);
+        glFrameFloats_ = glStaticBgVerts_.size();
 
         if (! tokens.isChromaKey && showGrid)
         {
@@ -2158,6 +2205,7 @@ void SpectrumModule::buildGlSnapshot()
         const int bgVerts = (int) (snap->vertices.size() / 6);
         if (bgVerts > 0)
             snap->segments.push_back ({ 0, bgVerts, Primitive::Triangles });
+        plot.orientVertices (snap->vertices, glFrameFloats_);
         publishGlSnapshot (std::move (snap));
         return;
     }
@@ -2812,6 +2860,7 @@ void SpectrumModule::buildGlSnapshot()
     const int totalVerts = (int) (snap->vertices.size() / 6);
     if (totalVerts > 0)
         snap->segments.push_back ({ 0, totalVerts, Primitive::Triangles });
+    plot.orientVertices (snap->vertices, glFrameFloats_);
     publishGlSnapshot (std::move (snap));
 }
 
@@ -2915,14 +2964,14 @@ void SpectrumModule::drawHoverRuler(juce::Graphics& g, juce::Rectangle<int> canv
     if (!hoverActive || !canvas.contains(hoverPos))
         return;
 
-    const float freqHz = xToFreq((float) hoverPos.x, canvas);
-    float t = (float)(canvas.getBottom() - hoverPos.y)
-            / juce::jmax(1.0f, (float) canvas.getHeight());
+    const auto plot = orientation (canvas);
+    const auto bounds = plot.logicalBounds();
+    const auto point = plot.toLogical (hoverPos.toFloat());
+    const float freqHz = xToFreq (point.x, bounds);
+    float t = ((float) bounds.getBottom() - point.y) / juce::jmax (1.0f, (float) bounds.getHeight());
     if (! isThemeExclusive() && fillStyle == FillStyle::mirror)
     {
-        const float yMid  = 0.5f * (float) (canvas.getY() + canvas.getBottom());
-        const float halfH = juce::jmax (1.0f, 0.5f * (float) canvas.getHeight());
-        t = std::abs ((float) hoverPos.y - yMid) / halfH;
+        t = std::abs (2.0f * t - 1.0f);
     }
     const float db = floorDb + juce::jlimit(0.0f, 1.0f, t) * (ceilDb - floorDb);
 
@@ -3001,6 +3050,10 @@ void SpectrumModule::drawGrid(juce::Graphics& g, juce::Rectangle<int> canvas) co
     if (PinkXP::shouldHideModuleGuides() || ! showGrid)
         return;   // 绿幕/透明未勾选网格或关闭网格：只留曲线与读数
 
+    const auto plot = orientation (canvas);
+    juce::Graphics::ScopedSaveState state (g);
+    if (! plot.identity()) g.addTransform (plot.transform());
+    canvas = plot.logicalBounds();
     auto inner = canvas.reduced(2);
     if (inner.isEmpty()) return;
 
@@ -3882,106 +3935,82 @@ void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canv
     const float axisPt = device ? 12.f : isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
 
     const int pad     = device ? 5 : 3;
-    const int hzChipH = 13;
-    const int hzTop   = canvas.getBottom() - pad - hzChipH;
+    const int chipH = 13;
+    const bool rowOnTop = direction == y2k::PlotOrientation::down;
+    const int rowY = rowOnTop ? canvas.getY() + pad : canvas.getBottom() - pad - chipH;
+    const auto plot = orientation (canvas);
+    const auto logical = plot.logicalBounds();
 
-    // 1) 画布内部左侧 dB 标签（与网格步进一致；避开底部 Hz 铭牌行，防重叠/防裁切）
-    if (hzTop > canvas.getY() + pad + 14)
+    // Project the tick anchors only. The badges stay upright and are packed
+    // in screen order even when one or both data axes are reversed.
+    struct Tick { int pos; juce::String text; };
+    std::vector<Tick> vertical, horizontal;
+    auto& levelTicks = plot.swapped() ? horizontal : vertical;
+    auto& freqTicks = plot.swapped() ? vertical : horizontal;
+    const int step = (ceilDb - floorDb) <= 44.0f ? 10 : 20;
+    for (int db = (int) std::ceil (floorDb / (float) step) * step; db <= (int) std::floor (ceilDb); db += step)
     {
-        const int dbChipH     = 13;
-        const int dbMinY      = canvas.getY() + pad;
-        const int dbMaxY      = hzTop - 3 - dbChipH;
-        const int dbStep      = ((ceilDb - floorDb) <= 44.0f) ? 10 : 20;
-        const int startDb     = ((int) std::ceil (floorDb / (float) dbStep)) * dbStep;
-        int lastDbChipTop     = 999999;
+        const auto p = plot.toScreen ({ (float) logical.getX(), dbToY ((float) db, logical) });
+        levelTicks.push_back ({ juce::roundToInt (plot.swapped() ? p.x : p.y), juce::String (db) });
+    }
 
-        for (int db = startDb; db <= (int) std::floor (ceilDb); db += dbStep)
+    std::vector<float> majorHz, minorHz;
+    gridFreqs (majorHz, minorHz);
+    majorHz.push_back (activeMinFreqHz());
+    majorHz.push_back (activeMaxFreqHz());
+    for (const auto hz : majorHz)
+    {
+        const auto p = plot.toScreen ({ freqToX (hz, logical), (float) logical.getBottom() });
+        freqTicks.push_back ({ juce::roundToInt (plot.swapped() ? p.y : p.x),
+                               hz >= 1000.0f ? juce::String (hz / 1000.0f, 0) + "k" : juce::String ((int) hz) });
+    }
+
+    const auto drawTicks = [&] (std::vector<Tick>& ticks, bool alongX, bool isHz)
+    {
+        const int left = canvas.getX() + pad, right = canvas.getRight() - pad;
+        const int top = rowOnTop ? rowY + chipH + 3 : canvas.getY() + pad;
+        const int bottom = rowOnTop ? canvas.getBottom() - pad : rowY - 3;
+        if (! alongX && bottom - top < chipH) return;
+        std::sort (ticks.begin(), ticks.end(), [alongX] (const Tick& a, const Tick& b)
         {
-            const int y = (int) std::round (dbToY ((float) db, canvas));
-            if (y > hzTop - 4)
-                continue;
+            return alongX ? a.pos < b.pos : a.pos > b.pos;
+        });
+        int limit = alongX ? left : bottom;
+        for (const auto& tick : ticks)
+        {
+            if (! alongX && ! isHz && (rowOnTop ? tick.pos < top : tick.pos > bottom - 1)) continue;
+            const auto img = PinkXP::cachedStaticText (g, tick.text, axisPt, juce::Font::plain,
+                                                        labelColour, juce::Colours::transparentBlack, true);
+            const int minW = (isCrt || isNeon) ? 24 : (isHz ? 20 : 22);
+            const int padding = isHz ? (isNeon ? 10 : (isCrt ? 6 : 8)) : 8;
+            const int width = juce::jmin (right - left, juce::jlimit (minW, isHz ? 42 : 34,
+                                          img.isValid() ? img.getWidth() + padding : minW));
+            const int x = alongX ? juce::jlimit (left, right - width, tick.pos - width / 2)
+                                 : (direction == y2k::PlotOrientation::left ? right - width : left);
+            const int y = alongX ? rowY : juce::jlimit (top, bottom - chipH, tick.pos - chipH / 2);
+            if (alongX ? x < limit : y + chipH > limit) continue;
+            // Reserve room for both frequency endpoints before placing interior ticks.
+            if (isHz && &tick != &ticks.front() && &tick != &ticks.back()
+                && (alongX ? x + width + 4 > right - 34 : y < top + chipH + 2)) continue;
+            limit = alongX ? x + width + 4 : y - 2;
 
-            const int chipY = juce::jlimit (dbMinY, juce::jmax (dbMinY, dbMaxY), y - dbChipH / 2);
-            if (chipY + dbChipH > lastDbChipTop - 2)
-                continue;
-
-            const juce::String s = (db == 0) ? "0" : juce::String (db);
-            const auto img = PinkXP::cachedStaticText (
-                g, s, axisPt, juce::Font::plain, labelColour,
-                juce::Colours::transparentBlack, true);
-            const int minBw = (isCrt || isNeon) ? 24 : 22;
-            const int chipW = juce::jlimit (minBw, 34, img.isValid() ? (img.getWidth() + 8) : minBw);
-
-            const juce::Rectangle<int> chipR (canvas.getX() + pad, chipY, chipW, dbChipH);
-            PinkXP::Craft::drawBadgePill (g, chipR, chipFill, chipBorder);
-            lastDbChipTop = chipR.getY();
-
-            if (img.isValid() && img.getWidth() <= chipR.getWidth() - 4)
+            const juce::Rectangle<int> chip (x, y, width, chipH);
+            PinkXP::Craft::drawBadgePill (g, chip, chipFill, chipBorder);
+            if (img.isValid() && img.getWidth() <= width - 4)
             {
                 g.setOpacity (1.0f);
-                img.drawAt (g,
-                            (float) (chipR.getCentreX() - img.getWidth() / 2),
-                            (float) (chipR.getCentreY() - img.getHeight() / 2));
+                img.drawAt (g, (float) (chip.getCentreX() - img.getWidth() / 2),
+                               (float) (chip.getCentreY() - img.getHeight() / 2));
             }
             else
             {
                 g.setFont (PinkXP::getAxisFont (axisPt, juce::Font::plain));
                 g.setColour (labelColour);
-                g.drawFittedText (y2k::tr (s), chipR.reduced (2, 0), juce::Justification::centred, 1, 0.65f);
+                g.drawFittedText (y2k::tr (tick.text), chip.reduced (2, 0), juce::Justification::centred,
+                                  1, isHz ? 0.68f : 0.65f);
             }
         }
-    }
-
-    // 2) 画布内部底部 Hz 标签（视野两端 + 主网格线）
-    auto hzLabel = [] (float hz) -> juce::String
-    {
-        return hz >= 1000.0f ? juce::String (hz / 1000.0f, 0) + "k" : juce::String ((int) hz);
     };
-
-    std::vector<float> majorHz, minorHz;
-    gridFreqs (majorHz, minorHz);
-    std::vector<float> labelHz;
-    labelHz.push_back (activeMinFreqHz());
-    for (float f : majorHz) labelHz.push_back (f);
-    labelHz.push_back (activeMaxFreqHz());
-
-    const int minChipX = canvas.getX() + pad;
-    const int maxChipRight = canvas.getRight() - pad;
-    int lastDrawnRight = -9999;
-
-    for (float hz : labelHz)
-    {
-        const int x = (int) std::round (freqToX (hz, canvas));
-        if (x < canvas.getX() - 4 || x > canvas.getRight() + 4) continue;
-
-        const juce::String text = hzLabel (hz);
-        const auto img = PinkXP::cachedStaticText (
-            g, text, axisPt, juce::Font::plain, labelColour,
-            juce::Colours::transparentBlack, true);
-
-        const int tw    = img.isValid() ? img.getWidth() : 16;
-        const int minBw = (isCrt || isNeon) ? 24 : 20;
-        const int chipW = juce::jlimit (minBw, 42, tw + (isNeon ? 10 : (isCrt ? 6 : 8)));
-        const int chipX = juce::jlimit (minChipX,
-                                        juce::jmax (minChipX, maxChipRight - chipW),
-                                        x - chipW / 2);
-        if (chipX < lastDrawnRight + 4) continue;
-        lastDrawnRight = chipX + chipW;
-
-        const juce::Rectangle<int> chipR (chipX, hzTop, chipW, hzChipH);
-        PinkXP::Craft::drawBadgePill (g, chipR, chipFill, chipBorder);
-        if (img.isValid() && img.getWidth() <= chipR.getWidth() - 4)
-        {
-            g.setOpacity (1.0f);
-            img.drawAt (g,
-                        (float) (chipR.getCentreX() - img.getWidth() / 2),
-                        (float) (chipR.getCentreY() - img.getHeight() / 2));
-        }
-        else
-        {
-            g.setFont (PinkXP::getAxisFont (axisPt, juce::Font::plain));
-            g.setColour (labelColour);
-            g.drawFittedText (y2k::tr (text), chipR.reduced (2, 0), juce::Justification::centred, 1, 0.68f);
-        }
-    }
+    drawTicks (vertical, false, plot.swapped());
+    drawTicks (horizontal, true, ! plot.swapped());
 }

@@ -526,7 +526,7 @@ TempoKeyModule::LayoutRects TempoKeyModule::computeLayout (juce::Rectangle<int> 
 
     auto inner = area.reduced (7, 5);
 
-    if (showStatus)
+    if (showStatus && inner.getHeight() >= 32)
     {
         const int statusH = juce::jlimit (10, 14, inner.getHeight() / 7);
         out.statusRow = inner.removeFromBottom (statusH);
@@ -535,9 +535,18 @@ TempoKeyModule::LayoutRects TempoKeyModule::computeLayout (juce::Rectangle<int> 
 
     if (showBpm && showKey)
     {
-        out.keyCol = inner.removeFromRight (inner.getWidth() / 2);
-        out.bpmCol = inner;
-        out.keyCol.removeFromLeft (6);
+        if (inner.getHeight() >= juce::jmax (132, inner.getWidth()))
+        {
+            // Preserve a full line for each readout in portrait panels.
+            out.bpmCol = inner.removeFromTop ((inner.getHeight() - 6) / 2);
+            out.keyCol = inner.withTrimmedTop (6);
+        }
+        else
+        {
+            out.keyCol = inner.removeFromRight (inner.getWidth() / 2);
+            out.bpmCol = inner;
+            out.keyCol.removeFromLeft (6);
+        }
     }
     else if (showBpm)
     {
@@ -757,7 +766,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         area.removeFromBottom (btnH + 4);
     }
 
-    // ---- 两列：BPM | KEY（与 toyHitTest 共用同一套几何）----
+    // BPM / KEY 共用绘制与 toyHitTest 的布局，窄长时上下排列。
     const auto layout = computeLayout (contentBounds);
 
     auto statusRow = layout.statusRow;
@@ -779,7 +788,16 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
 
     if (showBpm && showKey)
     {
-        if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
+        if (keyCol.getY() > bpmCol.getY())
+        {
+            const int y = keyCol.getY() - 3;
+            if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
+                PinkXP::Millennium::drawDivider (g, { keyCol.getX()+3, y, keyCol.getWidth()-6, 2 }, PinkXP::content);
+            else
+                PinkXP::Craft::drawGridLine (g, (float) keyCol.getX(), (float) y,
+                                             (float) keyCol.getRight(), (float) y, true, rule);
+        }
+        else if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
             PinkXP::Millennium::drawDivider (g, { keyCol.getX()-3, keyCol.getY()+3, 2, keyCol.getHeight()-6 }, PinkXP::content);
         else if (isChrome && ! tokens.isChromaKey)
         {
@@ -876,15 +894,21 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                            juce::Colour valueAccent,
                            juce::Colour barAccent)
     {
-        if (col.getWidth() <= 12 || col.getHeight() < (isThemeExclusive()?9:19))
+        if (col.getWidth() <= 12 || col.getHeight() < 9)
             return;
 
-        if (isThemeExclusive() && col.getHeight()<37)
+        if (col.getHeight() < 37)
         {
             // Never let the age and confidence rows displace the BPM/key.
-            if (valid && showConfidence && col.getHeight()>=16)
-                y2k::exclusive::strip(g,col.removeFromBottom(3).toFloat(),confidence,
-                                      provisional ? PinkXP::warn : barAccent,false);
+            if (valid && showConfidence && col.getHeight() >= 16)
+            {
+                const auto bar = col.removeFromBottom (3);
+                const auto colour = provisional ? PinkXP::warn : barAccent;
+                if (isThemeExclusive())
+                    y2k::exclusive::strip (g, bar.toFloat(), confidence, colour, false);
+                else
+                    drawTempoProgressBar (g, bar, confidence, colour, rule);
+            }
             const auto text=y2k::tr(valueText);
             const auto size=fitTextHeight(text,(float)col.getWidth()-2,(float)col.getHeight()*.78f,7.f,juce::Font::bold);
             g.setFont(PinkXP::fitFontToHeight(PinkXP::getFont(size,juce::Font::bold),(float)col.getHeight()));

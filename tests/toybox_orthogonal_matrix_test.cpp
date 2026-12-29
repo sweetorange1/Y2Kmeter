@@ -415,6 +415,113 @@ AnalyserHub::FrameSnapshot makeRichFrame (uint64_t tick)
     return f;
 }
 
+// Opt-in, offscreen review of real panels. Honour the same per-module
+// minimums as the workspace, including cards with a fixed minimum width.
+int dumpAspectRatios (const juce::File& directory)
+{
+    if (directory.createDirectory().failed())
+        return 1;
+    PinkXP::setUiScale (1.f);
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    struct Size { int width, height; };
+    for (const auto& spec : kModules)
+    {
+        auto hub = std::make_unique<AnalyserHub>();
+        hub->prepare (48000.0, 512);
+        hub->setExternalFrameClock (true);
+        auto panel = createModuleInstance (spec.type, *hub);
+        if (! panel)
+            return 1;
+        if (auto* direct = dynamic_cast<GlDirectModuleBase*> (panel.get()))
+            direct->setGlHostAvailable (false);
+        panel->setVisible (true);
+        panel->setThemeExclusive (false);
+        const auto render = [&] (Size requested, const char* variant = "")
+        {
+            const int w = juce::jmax (requested.width, panel->getMinWidth());
+            const int h = juce::jmax (requested.height, panel->getMinHeight());
+            const auto name = juce::String (spec.name) + variant + "-" + juce::String (w) + "x" + juce::String (h);
+            std::cout << "[Aspect] " << name << "\n";
+            panel->setSize (w, h);
+            if (auto* listener = dynamic_cast<AnalyserHub::FrameListener*> (panel.get()))
+                for (uint64_t t = 1; t <= 50; ++t)
+                    listener->onFrame (makeRichFrame (t));
+            juce::Image image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+            juce::Graphics g (image);
+            panel->paintEntireComponent (g, true);
+            juce::MemoryOutputStream png;
+            check (juce::PNGImageFormat().writeImageToStream (image, png)
+                   && directory.getChildFile (name + ".png").replaceWithData (png.getData(), png.getDataSize()),
+                   name + " offscreen capture");
+        };
+        for (const Size size : { Size {384, 256}, Size {160, 720}, Size {720, 112} })
+            render (size);
+        switch (spec.type)
+        {
+            case ModuleType::phase:
+            case ModuleType::loudness:
+            case ModuleType::dynamics:
+            case ModuleType::harmonicRoll:
+            case ModuleType::stereoMap:
+                render ({ 64, 640 });
+                render ({ 640, 64 });
+                break;
+            case ModuleType::tempoKey: render ({ 160, 96 }); break;
+            case ModuleType::trackCard:
+                render ({ 260, 70 });
+                render ({ 420, 107 });
+                break;
+            default: break;
+        }
+        // Exercise styles and UI scales for which title and label insets
+        // could previously consume the entire body of a valid panel.
+        switch (spec.type)
+        {
+            case ModuleType::vuMeter:
+                PinkXP::setUiScale (1.3f);
+                panel->setParamValue ("meterType", 1);
+                panel->setParamValue ("barDialStyle", 3);
+                render ({ 640, 80 }, "-mirror");
+                panel->setParamValue ("barDialStyle", 4);
+                render ({ 640, 80 }, "-minimal");
+                break;
+            case ModuleType::waveform:
+                panel->setParamValue ("dual", 1);
+                panel->setParamValue ("showGuides", 1);
+                render ({ 640, 64 }, "-dual");
+                break;
+            case ModuleType::trackCard:
+                panel->setParamValue ("style", 2);
+                render ({ 420, 107 }, "-poster");
+                panel->setParamValue ("style", 4);
+                render ({ 420, 114 }, "-cassette");
+                break;
+            case ModuleType::systemMonitor:
+            case ModuleType::dynamics:
+                panel->setParamValue ("style", 1);
+                render ({ 128, 640 }, "-bars");
+                render ({ 640, 80 }, "-bars");
+                break;
+            case ModuleType::stereoMap:
+                PinkXP::setUiScale (1.5f);
+                render ({ 640, 80 }, "-scaled");
+                break;
+            case ModuleType::wovenScope:
+                PinkXP::setUiScale (1.5f);
+                panel->setThemeExclusive (true);
+                render ({ 640, 64 }, "-scaled");
+                break;
+            default: break;
+        }
+        PinkXP::setUiScale (1.f);
+    }
+    return gFailures > 0 ? 1 : 0;
+}
+
 // Render actual panels at their final sizes. There is deliberately no
 // processor, device manager, desktop peer, GL context or message pump here.
 int dumpSecondScreen (const juce::File& directory)
@@ -942,7 +1049,7 @@ void testDesktopSelectionUnits (AnalyserHub& hub, ToyDirector& director)
                     check (false, prefix + axisName + " gesture");
                     continue;
                 }
-                const auto hz = juce::String (juce::roundToInt (spectrum.toyXToFreq ((float) mid.x)));
+                const auto hz = juce::String (juce::roundToInt (spectrum.toyFrequencyAt (mid.toFloat())));
                 expect (spectrum, left, false, "80 - " + hz + " Hz", axisName + " reverse drag");
                 // Release within the text update throttle, well beyond the
                 // visual marquee limit, and outside the module's right edge.
@@ -954,6 +1061,19 @@ void testDesktopSelectionUnits (AnalyserHub& hub, ToyDirector& director)
                 expect (spectrum, mid.translated (0, 50), false, {}, "vertical drag has no frequency span");
             else
                 check (false, prefix + "vertical drag hit");
+
+            for (int d : { 2, 3 })
+            for (int order : { 0, 1 })
+            {
+                spectrum.setParamValue ("direction", d);
+                spectrum.setParamValue ("freqOrder", order);
+                const auto top = mid.withY (plot.getY());
+                const auto bottom = mid.withY (plot.getBottom() + 60);
+                if (begin (spectrum, top))
+                    expect (spectrum, bottom, true, "80 - 8000 Hz", "vertical drag measures frequency in either order");
+                else
+                    check (false, prefix + "vertical spectrum gesture");
+            }
 
             WaveformModule wave (hub);
             warmModuleLayoutAndTelemetry (wave);
@@ -971,6 +1091,16 @@ void testDesktopSelectionUnits (AnalyserHub& hub, ToyDirector& director)
                 expect (wave, start.translated (90, 25), false, "750 ms", "waveform subsecond span");
                 expect (wave, start.translated (360, 10), true, "3.00 s", "waveform full span");
             }
+            for (int d : { 2, 3 })
+            {
+                wave.setScrollDirection (d);
+                const auto upper = wavePlot.getCentre().withY (wavePlot.getY() + 8);
+                if (begin (wave, upper))
+                    expect (wave, upper.translated (0, 90), true, "750 ms", "vertical waveform duration");
+                else
+                    check (false, prefix + "vertical waveform gesture");
+            }
+            wave.setScrollDirection (1);
             wave.setPixelsPerSecond (240.f);
             if (begin (wave, start.translated (80, 0)))
                 expect (wave, start.translated (-90, 0), true, "500 ms", "waveform clipped to inner ruler");
@@ -2129,6 +2259,12 @@ int main()
    #endif
 
     y2k::test::ScopedTestGui juceInit;
+    const auto aspects = juce::SystemStats::getEnvironmentVariable ("Y2KM_ASPECT_DUMP", {});
+    if (aspects.isNotEmpty())
+    {
+        ScopedHermeticState guard;
+        return dumpAspectRatios (juce::File::getCurrentWorkingDirectory().getChildFile (aspects));
+    }
     const auto secondScreen = juce::SystemStats::getEnvironmentVariable ("Y2KM_SECOND_SCREEN_DUMP", {});
     if (secondScreen.isNotEmpty())
         return dumpSecondScreen (juce::File::getCurrentWorkingDirectory().getChildFile (secondScreen));

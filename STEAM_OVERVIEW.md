@@ -3,20 +3,21 @@
 > **这份文档只讲 Steam 渠道独有的东西**（渠道隔离、成就、云存档、Steam 专用构建与打包）。
 > 通用架构、模块系统、分析链路、UI 框架等请见 [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md)，本文不重复。
 >
-> 适用范围：`3.0.6` 起。AppID `4972120` / Depot `4972121`。
-> 最后更新：2026-12-06（v3.6.0：接入 Steam 创意工坊 `ISteamUGC` + 支持者 DLC `5738650` 皮肤自动发现与「本地缓存」赠礼角标）。
+> 适用范围：`3.0.6` 起。AppID `4972120`。Windows Depot `4972121`，macOS 测试 Depot `4972122`。
+> 2026-12-29 增加 macOS 测试流程，Steamworks 配置已保存，尚未公开 macOS。
 
 ---
 
 ## 0. 三分钟速览
 
-### 0.1 三条流水线必须互相隔离
+### 0.1 构建目录和发布渠道隔离
 
 | 流水线 | 开关 | 构建目录 | 产物目录 | 含 Steam |
 |---|---|---|---|---|
 | 官网安装包（Inno Setup） | `Y2K_STEAM_BUILD=OFF`（默认） | `cmake-build-release-visual-studio/` | `dist/` | ❌ 零依赖 |
 | 插件（VST3 / AU） | 同上 | 同上 | 同上 | ❌ |
-| **Steam 版** | `Y2K_STEAM_BUILD=ON` | `build-steam/` 或 `build-steam-ninja/` | `dist-steam/` | ✅ 仅 Standalone |
+| **Steam macOS 测试版** | `Y2K_STEAM_BUILD=ON` | `build_steam_macos/` | `dist-steam/mac/` | 仅独立应用 |
+| **Steam Windows 版** | `Y2K_STEAM_BUILD=ON` | `build-steam/` 或 `build-steam-ninja/` | `dist-steam/` | ✅ 仅 Standalone |
 
 ### 0.2 五条不变量（破坏任何一条都会出事）
 
@@ -93,7 +94,17 @@ y2k::steam  ←── 共享库里的 unlock()/tick()/…（无后端时是空�
 
 ## 3. 构建
 
-### 3.1 两个 preset
+### 3.0 macOS 双架构本地测试
+
+从包含 Xcode 命令行工具、CMake 3.22+、Ninja 和 Python 3.9+ 的 Mac 运行。先将 Steamworks SDK 放在仓库同级的 `sdk/`，或设置环境变量 `Y2KM_STEAM_SDK` 指向 SDK 根目录。不要把 SDK 头文件提交到仓库。运行 `/bin/bash build_steam_macos.sh`。脚本不上传，也不替换已安装的程序。
+
+- 编译 `x86_64;arm64` 两个架构，只给 Standalone 链接实际后端。检查 SDK 双架构并按 [Valve SDK 说明](https://partner.steamgames.com/doc/sdk/api) 将动态库放在 `Contents/MacOS`，匹配 `@loader_path/libsteam_api.dylib`。Finder 直启默认离线，Steam 传入本应用的 ID 时初始化。
+- 先签两份 dylib，再签应用。Steam 专用权限保留音频输入并允许 Steam Overlay。默认优先使用原开发机本地签名，无该身份时使用临时签名。测试签名不满足 [Steam 的公证要求](https://partner.steamgames.com/doc/store/application/platforms)。
+- 每轮在 `dist-steam/mac/` 下新建测试目录。仅 `content/Y2Kmeter.app` 可以映射到 Mac Depot。根目录的 `Test Steam.command` 使用单独临时工作目录开启开发模式，绝不把 `steam_appid.txt` 写入应用。登录 Steam，退出所有已开实例后运行，观察创意工坊，退出后查看初始化结果。使用 Test Offline.command 检查离线模式。两条命令均禁用系统自启动写入。
+- `mac_preview.vdf` 只生成 SteamPipe 映射预览。不要套用 Windows 的通配符排除规则，签名资源包含字体许可证等文本。需要正式发行时，用完整 Developer ID Application 身份签名并在 Apple 公证、附票后执行 `python3 scripts/verify_steam_macos.py --release` 并在末尾传入该应用路径。该检查不会代提交公证。
+- Windows 的 Auto-Cloud 规则为 WinAppDataRoaming 下 Y2Kmeter 目录的 `*.settings`。Mac 主文件是 `~/Library/Application Support/Y2Kmeter.settings`，其他设置在 `~/Library/Application Support/Y2Kmeter/`。未验证跨端替代规则前不可声称跨端同步，也不要对整个 Application Support 匹配通配符。
+
+### 3.1 Windows 的两个 preset
 
 | configure | build | 生成器 | 构建目录 | 适用 |
 |---|---|---|---|---|
@@ -164,7 +175,7 @@ set(Y2KM_STEAM_SDK "I:/Steam相关/SteamSdk" CACHE PATH "…")
 
 ---
 
-## 4. 产物契约与提交
+## 4. Windows 产物契约与提交
 
 ```
 dist-steam\
@@ -184,7 +195,7 @@ dist-steam\
 `manifest.json` 字段：`product_version` / `steam_enabled` / `built_at`（带 `+0800`）/ `config` /
 `cmake_preset` / `exe{name,bytes,sha256}` / `steam_api_dll{…}` / `winamp_demo{…}` / `file_count` / `total_bytes` / `notes`。
 
-Steam 版新手引导和 Winamp 默认列表使用 `assets/winamp_demo_steam/Millennium CRT Showroom.mp3`。打包时只复制这首曲目，并核对项目原件、构建产物与最终文件的 SHA-256。离线启动沿用 Steam 版曲目。普通安装版与 macOS 继续使用各自原有的 `assets/winamp_demo`。
+Steam 版新手引导和 Winamp 默认列表使用 `assets/winamp_demo_steam/Millennium CRT Showroom.mp3`。打包时只复制这首曲目，并核对项目原件、构建产物与最终文件的 SHA-256。离线启动沿用 Steam 版曲目。Steam macOS 只将同一首曲目复制到 `Contents/Resources/assets/winamp_demo`。非 Steam macOS 安装版仍走原资源目录。
 
 全新 Steam 播放列表保留系统跟随入口，默认媒体只有本地演示曲。旧存档仅有一条网络电台时，首次升级在原电台前插入演示曲并选中它。系统跟随行不计入电台数量，失效的本地路径仍按原存档中的自定义条目处理。外部播放器已在播放时优先跟随系统。自动播放演示曲结束后停止，手动下一首仍可进入电台。
 

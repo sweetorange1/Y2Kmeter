@@ -455,6 +455,81 @@ namespace
         }
     }
 
+    struct MonitorBarRow
+    {
+        juce::Rectangle<int> bounds, label, value, bar, sub, cores;
+    };
+
+    // Static troughs, live readings, dirty regions and hit targets all use the same slots.
+    template <typename Views, typename CpuItem, typename Draw>
+    void forEachMonitorBar (juce::Rectangle<int> area, const Views& views,
+                            CpuItem cpu, int coreCount, Draw draw)
+    {
+        if (views.empty() || area.isEmpty()) return;
+
+        // buildViews emits items in enum order, with CPU first when present.
+        const bool cores = coreCount > 0 && views.front().item == cpu;
+        const int slots = (int) views.size() + (cores ? 1 : 0);
+        const int capacity = juce::jmax (cores ? 2 : 1, (area.getHeight() + 3) / 14);
+        const int columns = juce::jmin (juce::jmax (1, (area.getWidth() + 6) / 90),
+                                        (slots + capacity - 1) / capacity);
+        int slot = 0;
+        size_t index = 0;
+        for (int col = 0; col < columns; ++col)
+        {
+            const int left = columns - col;
+            auto column = area.removeFromLeft ((area.getWidth() - 6 * (left - 1)) / left);
+            area.removeFromLeft (6);
+            const int rows = (slots - slot + left - 1) / left;
+            const int gap = juce::jlimit (0, 3, column.getHeight() / rows - 10);
+            const int rowH = (column.getHeight() - gap * (rows - 1)) / rows;
+            auto takeSlot = [&]
+            {
+                ++slot;
+                auto r = column.removeFromTop (rowH);
+                column.removeFromTop (gap);
+                return r;
+            };
+
+            const int end = slot + rows;
+            while (slot < end)
+            {
+                const auto& v = views[index++];
+                MonitorBarRow r;
+                r.bounds = takeSlot();
+                auto body = r.bounds;
+                const int w = body.getWidth();
+                if (rowH >= 20 && (w < 132 || (rowH > 40 && w < area.getHeight())))
+                {
+                    auto heading = body.removeFromTop (juce::jmin (18, rowH / 2));
+                    r.label = heading.removeFromLeft (w / 2);
+                    r.value = heading;
+                }
+                else
+                {
+                    r.label = body.removeFromLeft (juce::jmin (w / 3, juce::jlimit (30, 84, w / 5)));
+                    r.value = body.removeFromRight (juce::jmin (w / 3, juce::jlimit (36, 96, w / 5)));
+                    body.removeFromRight (w < 100 ? 2 : 6);
+                }
+                if (v.sub.isNotEmpty() && body.getHeight() >= 24)
+                {
+                    r.sub = body.removeFromBottom (juce::jlimit (8, 11, body.getHeight() / 3));
+                    body.removeFromBottom (1);
+                }
+                const int barH = juce::jmin (body.getHeight(), juce::jlimit (4, rowH > 40 ? 34 : 14,
+                                                                             body.getHeight() * 3 / 5));
+                r.bar = body.withSizeKeepingCentre (body.getWidth(), barH);
+                if (cores && v.item == cpu)
+                {
+                    r.cores = takeSlot();
+                    if (body.getWidth() >= coreCount + 4)
+                        r.cores = r.cores.withX (body.getX()).withWidth (body.getWidth());
+                }
+                draw (v, r);
+            }
+        }
+    }
+
     struct SegmentBarLayout
     {
         juce::Rectangle<int> inner;
@@ -1636,46 +1711,15 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
                 }
                 else if (style == Style::bars)
                 {
-                    const bool cores = perCore && hasCoresNow
-                                    && std::any_of (views.begin(), views.end(), [] (const View& v) { return v.item == itemCpu; });
-                    const int rows   = (int) views.size() + (cores ? 1 : 0);
-                    const int gap    = 3;
-                    const int rowH   = juce::jlimit (11, 34, (area.getHeight() - gap * (rows - 1)) / juce::jmax (1, rows));
-                    const int labelW = juce::jlimit (30, 84, area.getWidth() / 5);
-                    const int valueW = juce::jlimit (36, 96, area.getWidth() / 5);
                     const auto barInk = PinkXP::readableInkOn (PinkXP::content);
-
-                    auto cur = area;
-                    for (const auto& v : views)
+                    forEachMonitorBar (area, views, itemCpu, perCore ? snap.numCores : 0,
+                                       [&] (const View& v, const MonitorBarRow& r)
                     {
-                        if (cur.getHeight() < rowH)
-                            break;
-                        auto row = cur.removeFromTop (rowH);
-                        cur.removeFromTop (gap);
-
                         sg.setColour (barInk.withAlpha (0.72f));
-                        drawFitted (sg, y2k::tr (v.label), row.removeFromLeft (labelW), juce::Justification::centredLeft,
-                                    juce::jmin (12.0f, (float) rowH * 0.7f), 6.0f, juce::Font::bold);
-                        row.removeFromRight (valueW + 6);
-
-                        const bool withSub = v.sub.isNotEmpty() && rowH >= 24;
-                        auto barArea = row;
-                        if (withSub)
-                        {
-                            barArea.removeFromBottom (juce::jlimit (8, 11, rowH / 3));
-                            barArea.removeFromBottom (1);
-                        }
-                        const int barH = juce::jlimit (4, 14, (int) ((float) barArea.getHeight() * 0.6f));
-                        auto bar = barArea.withSizeKeepingCentre (barArea.getWidth(), barH);
-                        drawSegmentBarStatic (sg, bar);
-
-                        if (v.item == itemCpu && cores && cur.getHeight() >= 10)
-                        {
-                            const int h = juce::jlimit (10, 40, (int) ((float) rowH * 1.2f));
-                            cur.removeFromTop (juce::jmin (h, cur.getHeight()));
-                            cur.removeFromTop (gap);
-                        }
-                    }
+                        drawFitted (sg, y2k::tr (v.label), r.label, juce::Justification::centredLeft,
+                                    juce::jlimit (6.f, 12.f, r.bounds.getHeight() * .7f), 6.f, juce::Font::bold);
+                        drawSegmentBarStatic (sg, r.bar);
+                    });
                 }
                 else if (style == Style::graphs)
                 {
@@ -2468,68 +2512,31 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
 void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> area,
                                      const std::vector<View>& views, bool hasStaticBackdrop)
 {
-    const bool cores = perCore && snap.numCores > 0
-                    && std::any_of (views.begin(), views.end(), [] (const View& v) { return v.item == itemCpu; });
-
-    const int rows = (int) views.size() + (cores ? 1 : 0);
-    const int gap  = 3;
-    const int rowH = juce::jlimit (11, 34, (area.getHeight() - gap * (rows - 1)) / juce::jmax (1, rows));
-
-    const int labelW = juce::jlimit (30, 84, area.getWidth() / 5);
-    const int valueW = juce::jlimit (36, 96, area.getWidth() / 5);
-    const auto clip  = g.getClipBounds();
-
+    const auto clip = g.getClipBounds();
     const auto barInk = PinkXP::readableInkOn (PinkXP::content);
-    for (const auto& v : views)
+    forEachMonitorBar (area, views, itemCpu, perCore ? snap.numCores : 0,
+                       [&] (const View& v, const MonitorBarRow& r)
     {
-        if (area.getHeight() < rowH)
-            break;
+        hitTiles.emplace_back (v.item, r.bounds.getUnion (r.cores));
+        cardTileRect_[(size_t) v.item] = r.bounds;
+        if (! r.cores.isEmpty())
+            lastCoreRowRect_ = r.cores;
 
-        auto row = area.removeFromTop (rowH);
-        area.removeFromTop (gap);
-        hitTiles.emplace_back (v.item, row);
-        cardTileRect_[(size_t) v.item] = row;
-
-        juce::Rectangle<int> coreRow;
-        if (v.item == itemCpu && cores && area.getHeight() >= 10)
+        if (clip.intersects (r.bounds))
         {
-            const int h = juce::jlimit (10, 40, (int) ((float) rowH * 1.2f));
-            coreRow = area.removeFromTop (juce::jmin (h, area.getHeight()));
-            area.removeFromTop (gap);
-            coreRow.removeFromLeft (labelW);
-            coreRow.removeFromRight (valueW + 6);
-            lastCoreRowRect_ = coreRow;
-        }
-
-        if (clip.intersects (row))
-        {
-            auto labelRect = row.removeFromLeft (labelW);
+            const int rowH = r.bounds.getHeight();
             if (! hasStaticBackdrop)
             {
                 g.setColour (barInk.withAlpha (0.72f));
-                drawFitted (g, y2k::tr (v.label), labelRect, juce::Justification::centredLeft,
-                            juce::jmin (12.0f, (float) rowH * 0.7f), 6.0f, juce::Font::bold);
+                drawFitted (g, y2k::tr (v.label), r.label, juce::Justification::centredLeft,
+                            juce::jlimit (6.f, 12.f, rowH * .7f), 6.f, juce::Font::bold);
             }
 
-            drawCachedFittedText (g, valueTextCache_[(size_t) v.item], v.value, row.removeFromRight (valueW),
+            drawCachedFittedText (g, valueTextCache_[(size_t) v.item], v.value, r.value,
                                   juce::Justification::centredRight,
-                                  juce::jmin (14.0f, (float) rowH * 0.8f), 6.0f, juce::Font::bold,
+                                  juce::jlimit (6.f, 14.f, rowH * .8f), 6.f, juce::Font::bold,
                                   v.available ? barInk : barInk.withAlpha (0.38f));
-            row.removeFromRight (6);
-
-            const bool withSub = v.sub.isNotEmpty() && rowH >= 24;
-            auto barArea = row;
-            juce::Rectangle<int> subArea;
-
-            if (withSub)
-            {
-                subArea = barArea.removeFromBottom (juce::jlimit (8, 11, rowH / 3));
-                barArea.removeFromBottom (1);
-            }
-
-            const int barH = juce::jlimit (4, 14, (int) ((float) barArea.getHeight() * 0.6f));
-            auto bar = barArea.withSizeKeepingCentre (barArea.getWidth(), barH);
-
+            const auto bar = r.bar;
             const bool loadLike = v.item != itemNet && v.item != itemBattery
                                && v.item != itemCpuTemp && v.item != itemGpuTemp;
 
@@ -2541,24 +2548,24 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
                             },
                             hasStaticBackdrop);
 
-            if (! v.available)
+            if (! v.available && bar.getHeight() >= 6)
             {
                 g.setColour (barInk.withAlpha (0.42f));
                 drawFitted (g, y2k::tr ("not available"), bar, juce::Justification::centred,
-                            (float) barH, 6.0f, juce::Font::plain);
+                            (float) juce::jmin (14, bar.getHeight()), 6.0f, juce::Font::plain);
             }
 
-            if (withSub)
+            if (! r.sub.isEmpty())
             {
-                drawCachedFittedText (g, subTextCache_[(size_t) v.item], v.sub, subArea,
-                                      juce::Justification::centredLeft, (float) subArea.getHeight(), 6.0f,
+                drawCachedFittedText (g, subTextCache_[(size_t) v.item], v.sub, r.sub,
+                                      juce::Justification::centredLeft, (float) r.sub.getHeight(), 6.0f,
                                       juce::Font::plain, barInk.withAlpha (0.54f));
             }
         }
 
-        if (! coreRow.isEmpty() && clip.intersects (coreRow))
-            paintCoreStrip (g, coreRow, v.colour);
-    }
+        if (! r.cores.isEmpty() && clip.intersects (r.cores))
+            paintCoreStrip (g, r.cores, v.colour);
+    });
 }
 
 // ---------------- Graphs ----------------

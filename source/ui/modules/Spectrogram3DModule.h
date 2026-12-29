@@ -116,13 +116,15 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getCanvasBounds (getContentBounds()); }
 
 private:
+    friend struct Spectrogram3DOrderTest;
     struct CameraFit
     {
         float cosYaw   = 1.0f;
         float sinYaw   = 0.0f;
         float cosPitch = 1.0f;
         float sinPitch = 0.0f;
-        float fitScale = 100.0f;
+        float fitX = 1.0f, fitY = 1.0f;
+        float depthScale = 1.0f;
         float centerX  = 0.0f;
         float centerY  = 0.0f;
         float camDist  = 3.70f;
@@ -131,21 +133,23 @@ private:
         float eyeY     = 1.50f;
         float eyeZ     = -3.70f;
 
+        float frontEdgeZ() const noexcept { return cosYaw >= 0.0f ? -1.0f : 1.0f; }
+
         inline void project (float wx, float wy, float wz, float& sx, float& sy, float* outScale = nullptr) const noexcept
         {
             // Right-handed 3D stage:
-            //   wx in [-1.18, +1.18] (Left=Low Hz -> Right=High Hz)
+            //   wx in [-1.18, +1.18] (frequency axis, low at -X by default)
             //   wy >= 0              (Up = Elevation)
             //   wz in [-1.00, +1.00] (-1 = Newest / Foreground bottom, +1 = Oldest / Far top horizon)
-            const float x1 = wx * cosYaw - wz * sinYaw;
-            const float z1 = wx * sinYaw + wz * cosYaw;
+            const float z = wz * depthScale;
+            const float x1 = wx * cosYaw - z * sinYaw;
+            const float z1 = wx * sinYaw + z * cosYaw;
             const float dy = wy - pivotY;
             const float yCam =  dy * cosPitch + z1 * sinPitch;
             const float zCam = -dy * sinPitch + z1 * cosPitch;
             const float w    = camDist / juce::jmax (0.75f, camDist + zCam);
-            const float sc   = fitScale * w;
-            sx = centerX + x1 * sc;
-            sy = centerY - yCam * sc;
+            sx = centerX + x1 * (fitX * w);
+            sy = centerY - yCam * (fitY * w);
             if (outScale != nullptr)
                 *outScale = w;
         }
@@ -240,6 +244,7 @@ private:
     int  colourMode     = 0;
     int  depthDir       = 0;
     int  freqRange      = 0;
+    bool reverseFrequency = false;
     FftMode fftMode     = FftMode::multiRes;
     y2k::fscale::Scale fftScale = y2k::fscale::Scale::log;
     float floorDb       = -90.0f;
@@ -254,6 +259,8 @@ private:
     bool  useThemeColours() const noexcept { return colourMode == 0 || colourMode == 8; }
     float activeMinFreqHz() const noexcept;
     float activeMaxFreqHz() const noexcept;
+    float frequencyAxisUnit (float u) const noexcept { return reverseFrequency ? 1.0f - u : u; }
+    float frequencyAtProjection (const CameraFit& cam, juce::Point<float> pos) const noexcept;
     void  rebuildBinTiltGain();
     std::vector<float> binTiltGain_;
     double tiltSampleRate_ = 0.0;
