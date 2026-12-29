@@ -895,8 +895,11 @@ set(Y2KM_PLUGIN_SOURCES
 
   # P08: 所见即所得「一键导出 Beat 视觉 MV」（离线步进渲染 + 原生硬件 MP4 编码，零 FFmpeg / 零 Steam 依赖）
   source/export/Mp4VideoEncoder.h
+  source/export/BackgroundVideoReader.h
   source/export/OfflineVideoExporter.h
   source/export/OfflineVideoExporter.cpp
+  source/cli/AiVideoCli.h
+  source/cli/AiVideoCli.cpp
   source/ui/ExportVideoDialog.h
   source/ui/ExportVideoDialog.cpp
 
@@ -1071,6 +1074,7 @@ if (APPLE)
     source/ui/ClipboardImage_mac.mm
     source/ui/MacImageDecode_mac.mm
     source/export/Mp4VideoEncoder_mac.mm
+    source/export/BackgroundVideoReader_mac.mm
     source/standalone/AudioDumpRecorder.h
     source/standalone/AudioDumpRecorder.cpp
     source/ui/modules/MilkdropModule_mac.h
@@ -1124,6 +1128,7 @@ target_link_libraries(Y2Kmeter_milkdrop PRIVATE ${Y2KM_COMMON_LINK_LIBS})
 if (WIN32)
   set(Y2KM_PLUGIN_SOURCES_WIN
     source/export/Mp4VideoEncoder_win.cpp
+    source/export/BackgroundVideoReader_win.cpp
   )
   target_sources(Y2Kmeter PRIVATE ${Y2KM_PLUGIN_SOURCES_WIN})
   target_sources(Y2Kmeter_milkdrop PRIVATE ${Y2KM_PLUGIN_SOURCES_WIN})
@@ -1807,6 +1812,21 @@ if (WIN32)
       COMMENT "Y2Kmeter[Standalone]: sync Winamp demo audio into assets/winamp_demo"
       VERBATIM
     )
+
+    # Windows console shim (`y2kmeter.com`) placed next to `Y2Kmeter.exe`:
+    # lets shells & AI agents invoke `y2kmeter schema|validate|preview|render`
+    # synchronously with full UTF-8 stdout/stderr and exact exit codes while
+    # keeping `Y2Kmeter.exe` SUBSYSTEM:WINDOWS (zero console flash on GUI launch).
+    add_executable(Y2Kmeter_cli_shim source/cli/y2kmeter_cli_shim.cpp)
+    set_target_properties(Y2Kmeter_cli_shim PROPERTIES
+      OUTPUT_NAME "y2kmeter"
+      SUFFIX ".com"
+      RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>"
+    )
+    if (MSVC)
+      target_compile_options(Y2Kmeter_cli_shim PRIVATE /utf-8)
+    endif()
+    add_dependencies(Y2Kmeter_Standalone Y2Kmeter_cli_shim)
   endif()
 
   # VST3 bundle 内 x86_64-win 目录（$<TARGET_FILE_DIR:Y2Kmeter_VST3>）
@@ -2276,6 +2296,22 @@ if (MSVC)
   target_compile_options(Y2Kmeter_video_export_p08_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_video_export_p08_test COMMAND Y2Kmeter_video_export_p08_test)
+
+# AI Headless CLI (schema / presets / validate / preview / render / background_video) 回归验收套件
+add_executable(Y2Kmeter_ai_cli_test tests/ai_cli_test.cpp)
+target_compile_features(Y2Kmeter_ai_cli_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_ai_cli_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_ai_cli_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_ai_cli_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_ai_cli_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_ai_cli_test COMMAND Y2Kmeter_ai_cli_test)
 
 # R2 20 项体验优化离屏 Before/After 截图验收套件（Y2KM_DUMP_BA_DIR 门控，常规 ctest 0ms 秒过）
 add_executable(y2kmeter_tests tests/R2BeforeAfterShotsTest.cpp)

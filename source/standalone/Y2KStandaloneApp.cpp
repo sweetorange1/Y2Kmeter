@@ -75,6 +75,7 @@
 #include "../steam/Y2KWorkshop.h"
 #include "../preset/Y2KWorkshopWeb.h"
 #include "../export/OfflineVideoExporter.h"
+#include "../cli/AiVideoCli.h"
 
 // WASAPI Loopback 采集器（捕捉系统混音输出 / 定向程序输出）
 #include "WasapiLoopbackCapture.h"
@@ -298,6 +299,11 @@ public:
     {
         const auto params = getCommandLineParameterArray();
 
+        // Headless AI CLI subcommands (schema/presets/validate/preview/render/help/--version):
+        // allow concurrent execution alongside a live desktop Y2Kmeter instance without lock contention.
+        if (y2k::cli::isCliCommand (params))
+            return true;
+
         // P02 Round 2：--autostart-steam 仅作为轻量无锁交棒助手（不碰音频/GL/存档），
         // 严禁抢占全局 juceAppLock_Y2Kmeter，彻底杜绝 Steam 重启/冷启自杀竞态！
         if (params.contains (y2k::standalone::kAutostartSteamFlag))
@@ -430,6 +436,20 @@ public:
     // --------------------------------------------------
     void initialise (const juce::String& commandLine) override
     {
+        // 0) Headless AI CLI mode: run synchronously with zero windows, zero Steam, zero %APPDATA% writes.
+        {
+            const auto cliArgs = getCommandLineParameterArray();
+            if (y2k::cli::isCliCommand (cliArgs))
+            {
+                cliMode_    = true;
+                bootAborted = true;
+                const int rc = y2k::cli::runCli (cliArgs);
+                setApplicationReturnValue (rc);
+                quit();
+                return;
+            }
+        }
+
         // 0) 运行时诊断日志：必须放在所有东西之前 —— 现场"一打开就卡死"
         //    时，只有在此之前创建的日志文件才能留下证据。
         //    未开启（默认）时这里只做一次原子判定，无任何文件操作。
@@ -1803,6 +1823,9 @@ public:
     // --------------------------------------------------
     void shutdown() override
     {
+        if (cliMode_)
+            return;
+
         shuttingDown_ = true;
         if (aliveFlag_ != nullptr)
             aliveFlag_->store (false, std::memory_order_release);
@@ -7037,6 +7060,7 @@ private:
     // initialise() 中途退出（Steam 要求通过客户端重启）时置位：
     //   此时窗口 / Editor / processor 都没建起来，shutdown() 不能再做状态快照。
     bool                                            bootAborted = false;
+    bool                                            cliMode_    = false;
 
     // 背景模式运行时透明 / 透明穿底 peer 同步状态
     int                                             backdropThemeSubToken_ = -1;

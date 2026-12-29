@@ -2073,6 +2073,19 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
         }
     }
 
+    if (spec.backgroundImageFile.existsAsFile() && ! spec.backgroundVideoFile.existsAsFile())
+    {
+        juce::String bgImgErr;
+        const auto loadedBgImg = loadBackgroundImageFile (spec.backgroundImageFile, bgImgErr);
+        if (! loadedBgImg.isValid())
+        {
+            errorOut = bgImgErr.isNotEmpty() ? bgImgErr : "Failed to load background image.";
+            return false;
+        }
+        renderBackgroundOntoFrame (loadedBgImg, staticBackdrop_, outW_, outH_,
+                                   spec.backgroundFit, spec.backgroundDim);
+    }
+
     scratchAudioBuf_.setSize (2, 512, false, true, false);
     errorOut.clear();
     return true;
@@ -2143,15 +2156,20 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
     LoadedExportAudio tinySlice;
     const LoadedExportAudio* audioSrc = &kCachedPreviewDemo;
 
+    const double requestedPreviewSec = (previewSpec.previewTimeSec >= 0.0)
+                                           ? previewSpec.previewTimeSec
+                                           : juce::jmax (0.0, previewSpec.trimStartSec);
+    const double warmupSpanSec = (previewSpec.previewTimeSec >= 0.0) ? 0.55 : 0.18;
+
     if (previewSpec.audio.hasDecodedPcm())
     {
         audioSrc = &previewSpec.audio;
     }
     else if (previewSpec.audio.hasDeferredFileSource && previewSpec.audio.sourceFile.existsAsFile())
     {
-        // Decode only a tiny 0.18s snippet around trimStartSec (<2ms!) so preview meters react without decoding full track
-        const double s0 = juce::jlimit (0.0, juce::jmax (0.0, previewSpec.audio.durationSeconds - 0.05), previewSpec.trimStartSec);
-        const double s1 = juce::jmin (previewSpec.audio.durationSeconds, s0 + 0.18);
+        const double clampedT = juce::jlimit (0.0, juce::jmax (0.0, previewSpec.audio.durationSeconds - 0.02), requestedPreviewSec);
+        const double s0 = juce::jmax (0.0, clampedT - warmupSpanSec);
+        const double s1 = juce::jmin (previewSpec.audio.durationSeconds, juce::jmax (s0 + 0.18, clampedT + 0.05));
         juce::String sliceErr;
         tinySlice = previewSpec.audio;
         if (s1 > s0 && decodeAudioWindowForExport (previewSpec.audio.sourceFile, s0, s1, tinySlice, nullptr, sliceErr)
@@ -2161,10 +2179,15 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
         }
     }
 
-    const int64_t startSample = (audioSrc == &previewSpec.audio)
+    const int warmBlocks = (previewSpec.previewTimeSec >= 0.0) ? 48 : 14;
+    const int64_t totalWarmSamps = (int64_t) warmBlocks * 512;
+    const int64_t targetAbsSample = static_cast<int64_t> (std::llround (requestedPreviewSec * (double) kExportTargetSampleRate));
+    const int64_t rawStartSample  = (previewSpec.previewTimeSec >= 0.0)
+                                        ? juce::jmax<int64_t> (audioSrc->pcmWindowOffsetSamples, targetAbsSample - totalWarmSamps)
+                                        : targetAbsSample;
+    const int64_t startSample = (audioSrc != &kCachedPreviewDemo)
         ? juce::jlimit<int64_t> (0, juce::jmax<int64_t> (0, audioSrc->stereoPcm.getNumSamples() - 512),
-                                 static_cast<int64_t> (std::llround (juce::jmax (0.0, previewSpec.trimStartSec) * (double) kExportTargetSampleRate))
-                                     - audioSrc->pcmWindowOffsetSamples)
+                                 rawStartSample - audioSrc->pcmWindowOffsetSamples)
         : 0;
 
     std::vector<float> lastL (512, 0.0f), lastR (512, 0.0f);
@@ -2173,8 +2196,7 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
         const float* srcL = audioSrc->stereoPcm.getReadPointer (0);
         const float* srcR = audioSrc->stereoPcm.getReadPointer (1);
         const int bufN    = audioSrc->stereoPcm.getNumSamples();
-        constexpr int kWarmBlocks = 14;
-        for (int b = 0; b < kWarmBlocks; ++b)
+        for (int b = 0; b < warmBlocks; ++b)
         {
             probe.scratchAudioBuf_.setSize (2, 512, false, false, true);
             float* dstL = probe.scratchAudioBuf_.getWritePointer (0);
@@ -2186,7 +2208,7 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
                 const float sr = (idx >= 0 && idx < bufN) ? srcR[idx] : 0.0f;
                 dstL[i] = sl;
                 dstR[i] = sr;
-                if (b + 1 == kWarmBlocks)
+                if (b + 1 == warmBlocks)
                 {
                     lastL[(size_t) i] = sl;
                     lastR[(size_t) i] = sr;
@@ -2221,7 +2243,22 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
             if (previewSpec.liveMilkdropSnapshot.isValid())
                 md->setRenderedFrame (previewSpec.liveMilkdropSnapshot);
             else
-                md->setRenderedFrame (renderBeatReactiveMilkdropFallback (lastL.data(), lastR.data(), 512, mw, mh, 0.42));
+                md->setRenderedFrame (renderBeatReactiveMilkdropFallback (lastL.data(), lastR.data(), 512, mw, mh,
+                                                                          requestedPreviewSec > 0.0 ? requestedPreviewSec : 0.42));
+        }
+    }
+
+    juce::Image dynamicBg;
+    if (previewSpec.backgroundVideoFile.existsAsFile())
+    {
+        BackgroundVideoReader bgReader;
+        juce::String bgErr;
+        if (bgReader.open (previewSpec.backgroundVideoFile, bgErr))
+        {
+            juce::Image rawBg;
+            if (bgReader.readFrameAtSeconds (requestedPreviewSec, previewSpec.backgroundLoop, rawBg) && rawBg.isValid())
+                renderBackgroundOntoFrame (rawBg, dynamicBg, probe.outW_, probe.outH_,
+                                           previewSpec.backgroundFit, previewSpec.backgroundDim);
         }
     }
 
@@ -2229,9 +2266,9 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
     probe.renderSourceCanvasFrameInto (srcCanvas);
 
     juce::Image fullFrame (juce::Image::ARGB, probe.outW_, probe.outH_, true, juce::SoftwareImageType {});
-    probe.compositeSourceOntoOutputFrame (srcCanvas, fullFrame);
+    probe.compositeSourceOntoOutputFrame (srcCanvas, fullFrame, dynamicBg.isValid() ? &dynamicBg : nullptr);
 
-    const int maxEdge = juce::jlimit (120, 1280, maxPreviewEdge);
+    const int maxEdge = juce::jlimit (120, 3840, maxPreviewEdge);
     int pw = probe.outW_;
     int ph = probe.outH_;
     if (pw >= ph && pw > maxEdge)
@@ -2419,7 +2456,9 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     pendingEncCfg_.fps             = spec_.fps;
     pendingEncCfg_.sampleRate      = kExportTargetSampleRate;
     pendingEncCfg_.numChannels     = 2;
-    pendingEncCfg_.videoBitrateBps = recommendedVideoBitrateBps (spec_.resolution, spec_.fps);
+    pendingEncCfg_.videoBitrateBps = (spec_.videoBitrateBpsOverride >= 1000000u)
+                                         ? spec_.videoBitrateBpsOverride
+                                         : recommendedVideoBitrateBps (spec_.resolution, spec_.fps);
     pendingEncCfg_.audioBitrateBps = 192000u;
 
     {
@@ -2554,14 +2593,21 @@ void OfflineVideoExporter::renderSourceCanvasFrameInto (juce::Image& dst)
     offlineWorkspace_->paintEntireComponent (g, true);
 }
 
-void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& srcCanvas, juce::Image& outFullFrame) const
+void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& srcCanvas,
+                                                           juce::Image& outFullFrame,
+                                                           const juce::Image* dynamicBackdrop) const
 {
     if (! outFullFrame.isValid() || outFullFrame.getWidth() != outW_ || outFullFrame.getHeight() != outH_)
         outFullFrame = juce::Image (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
 
-    if (staticBackdrop_.isValid() && staticBackdrop_.getWidth() == outW_ && staticBackdrop_.getHeight() == outH_)
+    const juce::Image& activeBackdrop = (dynamicBackdrop != nullptr && dynamicBackdrop->isValid()
+                                         && dynamicBackdrop->getWidth() == outW_ && dynamicBackdrop->getHeight() == outH_)
+                                            ? *dynamicBackdrop
+                                            : staticBackdrop_;
+
+    if (activeBackdrop.isValid() && activeBackdrop.getWidth() == outW_ && activeBackdrop.getHeight() == outH_)
     {
-        const juce::Image::BitmapData srcBd (staticBackdrop_, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData srcBd (activeBackdrop, juce::Image::BitmapData::readOnly);
         juce::Image::BitmapData dstBd (outFullFrame, juce::Image::BitmapData::writeOnly);
         const size_t rowBytes = (size_t) outW_ * (size_t) dstBd.pixelStride;
         for (int y = 0; y < outH_; ++y)
@@ -2570,6 +2616,9 @@ void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& sr
 
     const bool alphaBlend = (spec_.sourceBackdrop == PinkXP::BackdropMode::transparent
                              || spec_.sourceBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+    const uint32_t overlayOp255 = alphaBlend
+                                      ? static_cast<uint32_t> (juce::jlimit (12, 255, juce::roundToInt (spec_.overlayOpacity * 255.0f)))
+                                      : 255u;
 
     if (srcCanvas.isValid()
         && srcCanvas.getWidth()  == canvasDrawRc_.getWidth()
@@ -2601,7 +2650,15 @@ void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& sr
                 for (int x = 0; x < cw; ++x)
                 {
                     const juce::PixelARGB sp = srcRow[x];
-                    const uint32_t a = sp.getAlpha();
+                    const uint32_t rawA = sp.getAlpha();
+                    if (rawA == 0u)
+                    {
+                        if (! alphaBlend)
+                            dstRow[x].setARGB (255u, 0u, 0u, 0u);
+                        continue;
+                    }
+
+                    const uint32_t a = (overlayOp255 == 255u) ? rawA : ((rawA * overlayOp255 + 127u) / 255u);
                     if (a == 255u)
                     {
                         if (greenKey && sp.getGreen() >= 245u && sp.getRed() <= 12u && sp.getBlue() <= 12u)
@@ -2616,7 +2673,8 @@ void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& sr
                     else
                     {
                         juce::PixelARGB su (sp);
-                        su.unpremultiply();
+                        if (rawA < 255u)
+                            su.unpremultiply();
                         const uint32_t sr = su.getRed();
                         const uint32_t sg = su.getGreen();
                         const uint32_t sb = su.getBlue();
@@ -3221,6 +3279,22 @@ void OfflineVideoExporter::encoderWorkerLoop()
             return;
         }
 
+        BackgroundVideoReader bgVideoReader;
+        if (spec_.backgroundVideoFile.existsAsFile())
+        {
+            juce::String bgErr;
+            if (! bgVideoReader.open (spec_.backgroundVideoFile, bgErr))
+            {
+                {
+                    std::lock_guard<std::mutex> lk (errorMutex_);
+                    lastError_ = bgErr.isNotEmpty() ? bgErr : "Failed to open background video.";
+                }
+                encoder_.abort();
+                signalOpenResult (false);
+                return;
+            }
+        }
+
         usedHwEncoder_.store (encoder_.usedHardwareEncoder(), std::memory_order_release);
         signalOpenResult (true);
 
@@ -3259,6 +3333,8 @@ void OfflineVideoExporter::encoderWorkerLoop()
 
         std::vector<uint8_t> nv12Buf;
         juce::Image fullFrame (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
+        juce::Image bgRawFrame;
+        juce::Image bgScaledFrame;
         double lastPreviewEmitMs = 0.0;
         bool ok = true;
 
@@ -3292,7 +3368,20 @@ void OfflineVideoExporter::encoderWorkerLoop()
             }
             queueCv_.notify_all();
 
-            compositeSourceOntoOutputFrame (item.srcCanvasFrame, fullFrame);
+            const juce::Image* dynamicBgPtr = nullptr;
+            if (bgVideoReader.isOpen())
+            {
+                const double bgSec = spec_.trimStartSec
+                                   + static_cast<double> (item.frameIndex) / static_cast<double> (juce::jmax (1, spec_.fps));
+                if (bgVideoReader.readFrameAtSeconds (bgSec, spec_.backgroundLoop, bgRawFrame) && bgRawFrame.isValid())
+                {
+                    renderBackgroundOntoFrame (bgRawFrame, bgScaledFrame, outW_, outH_,
+                                               spec_.backgroundFit, spec_.backgroundDim);
+                    dynamicBgPtr = &bgScaledFrame;
+                }
+            }
+
+            compositeSourceOntoOutputFrame (item.srcCanvasFrame, fullFrame, dynamicBgPtr);
 
             if (spec_.onPreviewFrame)
             {
