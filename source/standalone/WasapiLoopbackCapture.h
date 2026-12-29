@@ -4,12 +4,15 @@
 //   彻底绕开 JUCE AudioDeviceManager 在 UI 线程上的 1400+ 次格式探测与阻塞式开关流。
 //
 //   三种采集模式（CaptureMode）：
-//     1) systemLoopback（默认）：采集"默认播放端点"的系统混音输出（"loopback:default"）。
+//     1) systemLoopback（默认）：采集播放端点的系统混音输出 —— 跟随默认播放端点（"loopback:default"），
+//                                或只采指定的那一个（"loopback:device:<端点 ID>"）。
 //     2) processLoopback       ：定向采集单一程序及其子进程树输出（"app:<exe>"，Win10 2004+）。
 //                                目标程序未运行时自动保持静音等待，启动后自动接上。
-//     3) defaultInput          ：采集系统"默认录音/麦克风端点"（"input:default"），
+//     3) defaultInput          ：采集录音/麦克风端点 —— 跟随系统默认（"input:default"），
+//                                或只采指定的那一个（"input:device:<端点 ID>"），
 //                                自动保留物理单声道/立体声通道数（避免单声道 LUFS +3.01 dB 偏差），
 //                                并支持 USB 麦克风热插拔与系统默认输入切换自动跟随。
+//     指定的端点不在（没插 / 被禁用）时输出静音并等它回来，绝不改采别的设备。
 //
 //   零 UI 卡顿保证：
 //     · start() 只向常驻后台采集线程投递最新代次配置并置位唤醒事件（UI 耗时 < 0.1 ms），
@@ -37,9 +40,9 @@ class WasapiLoopbackCapture
 public:
     enum class CaptureMode : int
     {
-        systemLoopback  = 0,  // 系统默认播放端点混音回环
+        systemLoopback  = 0,  // 播放端点混音回环（默认端点或指定端点）
         processLoopback = 1,  // 定向程序进程级回环（Windows 10 2004+）
-        defaultInput    = 2   // 系统默认录音/麦克风输入端点
+        defaultInput    = 2   // 录音/麦克风输入端点（默认端点或指定端点）
     };
 
     enum class ErrorCode : int
@@ -49,6 +52,17 @@ public:
         openFailed    = 2,    // 端点激活或流初始化失败（如麦克风隐私权限关闭、独占占用等）
         unsupportedOs = 3     // 当前平台或系统版本不支持该采集模式
     };
+
+    // 一个可选的音频端点（音源面板的设备列表用）
+    struct EndpointInfo
+    {
+        juce::String id;                 // 端点 ID（跨重启稳定，可持久化）
+        juce::String name;               // 系统里显示的设备名
+        bool         isDefault = false;  // 当前的系统默认端点
+    };
+
+    // 枚举可用的录音（isInput = true）/ 播放端点，按名字排序，同名按 ID 排序。消息线程调用；非 Windows 返回空表。
+    static juce::Array<EndpointInfo> listEndpoints (bool isInput);
 
     WasapiLoopbackCapture();
     ~WasapiLoopbackCapture();
@@ -72,7 +86,7 @@ public:
                                                           int          sourceChannels)>;
     AudioWithChannelsCallback onAudioWithChannels;
 
-    // 异步启动错误回调：后台采集线程首次建流失败时调用。
+    // 异步错误回调：首次建流失败或指定设备重连持续失败时调用。设备离线仅静音等待。
     //   stop() 或下一次 start() 调用后，旧代次的 onError 保证绝不再被触发。
     using ErrorCallback = std::function<void (ErrorCode code, const juce::String& message)>;
     ErrorCallback onError;
@@ -80,13 +94,15 @@ public:
     // 设定采集目标程序（exe 文件名，如 "chrome.exe"；空串 = 整机输出 systemLoopback）。
     //   只能在未运行时调用（先 stop() 再改目标再 start()）。
     void setTargetProcess (const juce::String& exeName);
-    const juce::String& getTargetProcess() const noexcept { return targetExeName; }
 
-    // 设定为默认麦克风输入采集模式（清空 targetExeName）。
+    // 设定为默认麦克风输入采集模式（清空采集目标）。
     void setDefaultInputMode();
 
-    // 统一设定采集模式与可选目标进程名（仅未运行时生效）。
-    void setCaptureMode (CaptureMode mode, const juce::String& exeName = {});
+    // 统一设定采集模式与采集目标（仅未运行时生效）。target 的含义随模式而定：
+    //   processLoopback               —— 目标程序的 exe 文件名；
+    //   systemLoopback / defaultInput —— 端点 ID（见 listEndpoints）；空串 = 跟随系统默认端点。
+    void setCaptureMode (CaptureMode mode, const juce::String& target = {});
+    const juce::String& getCaptureTarget() const noexcept { return captureTarget; }
     CaptureMode getCaptureMode() const noexcept { return captureMode; }
 
     // 非阻塞开启采集（UI 线程 < 0.1 ms 返回）。
@@ -102,7 +118,8 @@ public:
     void stopAndJoin();
 
     bool isRunning() const noexcept { return running.load (std::memory_order_acquire); }
-    bool isWaitingForTargetProcess() const noexcept
+    // 指定的目标（程序 / 端点）此刻不在，正输出静音等它出现
+    bool isWaitingForTarget() const noexcept
     {
         const auto gen = waitingForTargetGen_.load (std::memory_order_acquire);
         return gen != 0 && gen == atomicDesiredGen_.load (std::memory_order_acquire);
@@ -133,6 +150,7 @@ private:
 
     void runEndpointOrInputCapture (std::uint64_t gen,
                                     bool          isInputCapture,
+                                    const juce::String& endpointId,
                                     void*         rawEnumerator,
                                     void*         rawNotifier);
     void runProcessCapture         (std::uint64_t       gen,
@@ -146,7 +164,7 @@ private:
     std::atomic<std::uint64_t> waitingForTargetGen_ { 0 };
 
     CaptureMode                captureMode   = CaptureMode::systemLoopback;
-    juce::String               targetExeName;   // 空 = 非定向程序
+    juce::String               captureTarget;   // 含义见 setCaptureMode；空 = 跟随系统默认端点
 
     mutable juce::SpinLock     errorLock_;
     juce::String               lastError_;
@@ -163,7 +181,7 @@ private:
     bool                       quitWorker_       = false;
     bool                       workerStarted_    = false;
     CaptureMode                desiredMode_      = CaptureMode::systemLoopback;
-    juce::String               desiredTargetExe_;
+    juce::String               desiredTarget_;
     void*                      wakeAndStopEvent_ = nullptr; // Win32 HANDLE (manual-reset event)
     std::thread                workerThread_;
 

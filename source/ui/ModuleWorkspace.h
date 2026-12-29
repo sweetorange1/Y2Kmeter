@@ -1268,6 +1268,12 @@ public:
         bool         separatorBefore = false; // 在该条目（或该子菜单首项）之前插一条分隔线
     };
 
+    // 音源面板三个按钮各自弹出的菜单（submenuPath 的第一级；同时是翻译键）。
+    //   宿主没给前两个菜单填条目时（macOS / Linux 不分设备），对应按钮直接选默认设备。
+    static constexpr const char* kOutputSourceMenu = "Output";
+    static constexpr const char* kMicSourceMenu    = "Microphone";
+    static constexpr const char* kAppSourceMenu    = "App Audio Capture";
+
     // 由 Editor/Standalone App 调用来填充下拉项
     //   · 调用时会保留当前选择（若 sourceId 仍存在则不触发回调）
     void setAudioSourceItems (const juce::Array<AudioSourceItem>& items,
@@ -1279,9 +1285,8 @@ public:
     // 用户在下拉里选择后的回调（sourceId 为 setAudioSourceItems 时提供的 ID）
     std::function<void(const juce::String& sourceId, bool isLoopback)> onAudioSourceChanged;
 
-    // 下拉菜单即将弹出：宿主 App 借此刷新动态条目（当前正在运行 / 发声的程序列表），
-    //   在回调里直接调 setAudioSourceItems() 即可，菜单会按新内容弹出。
-    std::function<void()> onAudioSourceListRequested;
+    // 仅在展开菜单时刷新对应列表。旧版完整下拉框用空串请求全部条目。
+    std::function<void(const juce::String& menuName)> onAudioSourceListRequested;
 
     // 控制"信号源"下拉 + 前缀标签 + 其左侧分隔线的可见性。
     //   · 用于 VST3 / AU 等插件模式：宿主 DAW 直接给音频，不需要选择信号源，
@@ -1970,7 +1975,8 @@ private:
     juce::String gainReadout() const;
     void refreshAudioReadout();
     void requestAudioSource (const juce::String& id);
-    void showAppSources (juce::Component& anchor);
+    int  firstSourceInMenu (const juce::String& menuName) const;   // audioSourceItems 下标；没有这个菜单 = -1
+    void showSourceMenu (juce::Component& anchor, const juce::String& menuName);
     void positionAudioPanel();
     juce::Slider     gainSlider;
     bool             gainPopupVisible = false;
@@ -2004,8 +2010,14 @@ private:
         {
             void paintButton (juce::Graphics&, bool, bool) override;
             juce::String label, detail;
+            bool opensMenu = false;   // 程序采集整行展开，设备另有独立按钮
         };
         Choice outputBtn, micBtn, appsBtn;
+        struct DeviceMenuButton : public y2k::ui::NavigationControl<juce::TextButton>
+        {
+            void paintButton (juce::Graphics&, bool, bool) override;
+        };
+        DeviceMenuButton outputMenuBtn, micMenuBtn;
         PinkXP::TitleBarCloseButton closeBtn;
         juce::TextButton resetBtn, permissionsBtn, retryBtn;
         juce::Rectangle<int> gainRow, meterRow, sourceHint;

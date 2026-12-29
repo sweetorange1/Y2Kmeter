@@ -72,6 +72,16 @@
 #include <string>
 #include <vector>
 
+#if JUCE_WINDOWS
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
 struct PalettePanelScrollTest
 {
     static bool run()
@@ -3378,6 +3388,14 @@ void testToolbarReadoutMargins()
     items.add ({ "Output", "loopback:default", true });
     items.add ({ "Microphone", "input:default", false });
     ws.setAudioSourceItems (items, "loopback:default");
+    juce::StringArray requests;
+    ws.onAudioSourceListRequested = [&] (const juce::String& menu)
+    {
+        requests.add (menu);
+        // Simulate the targets disappearing on refresh. This exercises the real
+        // menu dispatch path without displaying any native popup in a test.
+        ws.setAudioSourceItems (items, "loopback:default");
+    };
     ws.resetUndoHistory();
     auto* trigger = dynamic_cast<juce::Button*> (ws.findChildWithID ("source-gain"));
     if (trigger != nullptr) trigger->onClick();
@@ -3403,6 +3421,75 @@ void testToolbarReadoutMargins()
             actions &= ws.undo() && ws.getInputGainDb() == 6.f && gainEvents == 4;
             actions &= ws.redo() && ws.getInputGainDb() == 0.f && gainEvents == 5;
             actions &= ws.getSelectedAudioSourceId() == "input:default";
+
+            // Device menus: the buttons keep their source name and show the chosen device beside it.
+            auto* out  = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-output"));
+            auto* apps = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-app"));
+            auto* outMenu = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-output-menu"));
+            auto* micMenu = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-mic-menu"));
+            bool devices = out != nullptr && apps != nullptr && outMenu != nullptr && micMenu != nullptr
+                        && ! outMenu->isVisible() && ! micMenu->isVisible() && requests.isEmpty();
+            if (devices)
+            {
+                juce::Array<ModuleWorkspace::AudioSourceItem> perDevice;
+                perDevice.add ({ "Default (Desk Mic)", "input:default", false, { ModuleWorkspace::kMicSourceMenu } });
+                perDevice.add ({ "USB Interface", "input:device:{in}", false, { ModuleWorkspace::kMicSourceMenu }, true });
+                perDevice.add ({ "Default (Speakers)", "loopback:default", true, { ModuleWorkspace::kOutputSourceMenu } });
+                perDevice.add ({ "Headphones", "loopback:device:{out}", true, { ModuleWorkspace::kOutputSourceMenu }, true });
+
+                ws.setAudioSourceItems (perDevice, "loopback:default");
+                devices &= out->getToggleState() && ! mic->getToggleState() && ! apps->isVisible();
+                devices &= ! out->getButtonText().contains ("Speakers") && ! out->getButtonText().endsWith (">");
+                auto separateMenu = [panel] (juce::Button& row, juce::Button& menu)
+                {
+                    return menu.isVisible() && menu.getWantsKeyboardFocus() && menu.getTitle().isNotEmpty()
+                        && menu.getTooltip() == menu.getTitle() && row.getTooltip() == row.getTitle()
+                        && menu.getWidth() >= ui (28) && row.getRight() <= menu.getX() && row.getY() == menu.getY()
+                        && panel->getComponentAt (row.getBounds().getCentre()) == &row
+                        && panel->getComponentAt (menu.getBounds().getCentre()) == &menu;
+                };
+                devices &= separateMenu (*out, *outMenu) && separateMenu (*mic, *micMenu);
+                devices &= ws.getSelectedAudioSourceId() == "loopback:default";
+
+                ws.setAudioSourceItems (perDevice, "loopback:device:{out}");
+                devices &= out->getToggleState() && ! mic->getToggleState() && out->getButtonText().contains ("Headphones");
+
+                ws.setAudioSourceItems (perDevice, "input:device:{in}");
+                devices &= mic->getToggleState() && ! out->getToggleState() && mic->getButtonText().contains ("USB Interface");
+                devices &= ws.getSelectedAudioSourceId() == "input:device:{in}";
+
+               #if JUCE_WINDOWS
+                juce::StringArray defaults;
+                ws.onAudioSourceChanged = [&] (const juce::String& id, bool loopback)
+                {
+                    defaults.add (id + (loopback ? "/out" : "/in"));
+                };
+                mic->onClick();
+                out->onClick();
+                // requestAudioSource defers switching until the next message turn.
+                MSG msg {};
+                for (int i = 0; i < 256 && defaults.size() < 2 && ::PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE); ++i)
+                    ::DispatchMessageW (&msg);
+                ws.onAudioSourceChanged = {};
+                check (defaults == juce::StringArray { "input:default/in", "loopback:default/out" } && requests.isEmpty(),
+                       "T17.3c One click returns to the default device without enumerating targets");
+               #endif
+                outMenu->onClick();
+                ws.setAudioSourceItems (perDevice, "input:device:{in}");
+                micMenu->onClick();
+                perDevice.add ({ "Player", "app:player.exe", true, { ModuleWorkspace::kAppSourceMenu } });
+                ws.setAudioSourceItems (perDevice, "app:player.exe");
+                devices &= apps->isVisible() && apps->getToggleState() && apps->getWidth() > mic->getWidth();
+                apps->onClick();
+                check (requests == juce::StringArray { ModuleWorkspace::kOutputSourceMenu, ModuleWorkspace::kMicSourceMenu,
+                                                      ModuleWorkspace::kAppSourceMenu },
+                       "T17.3d Each device arrow and the whole app row refresh only their own menu");
+                ws.setAudioSourceItems (items, "input:default");
+                devices &= ! outMenu->isVisible() && ! micMenu->isVisible() && out->getWidth() == apps->getWidth();
+            }
+            ws.onAudioSourceListRequested = {};
+            check (devices, "T17.3b Selected devices and independently focusable menus keep separate hit targets");
+
             actions &= ws.dismissAudioPanel() && !ws.isGainPopupVisible();
             ws.setPluginHostMode (true);
             ws.setAudioSourceUiVisible (false);
@@ -3450,6 +3537,12 @@ void dumpAudioPanels (const juce::File& dir)
                 ok &= savePng (img, dir.getChildFile (juce::String (lang) + "-" + suffix + ".png"));
             };
             capture ("system");
+            auto perDevice = items;
+            perDevice.getReference (0).submenuPath = { ModuleWorkspace::kMicSourceMenu };
+            perDevice.getReference (1).submenuPath = { ModuleWorkspace::kOutputSourceMenu };
+            perDevice.insert (2, { "Realtek Digital Output (Realtek USB Audio)", "loopback:device:{out}", true, { ModuleWorkspace::kOutputSourceMenu } });
+            ws.setAudioSourceItems (perDevice, "loopback:device:{out}");
+            capture ("device");
             ws.setSize (410, 460);
             ws.setAudioSourceItems (items, "app:player.exe");
             capture ("app");

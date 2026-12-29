@@ -584,9 +584,18 @@ main
 
 | sourceId | 含义 | 实现 |
 | --- | --- | --- |
-| `input:default` | 麦克风 / 默认输入设备 | JUCE `AudioDeviceManager` → `processBlock` |
+| `input:default` | 麦克风 / 默认输入设备 | Win `WasapiLoopbackCapture`（`defaultInput`）/ 其他平台 JUCE `AudioDeviceManager` → `processBlock` |
+| `input:device:<端点 ID>` | 指定的输入设备（**仅 Windows**） | 同上，`setCaptureMode` 的 `target` 传端点 ID |
 | `loopback:default` | 整机输出 | Win `WasapiLoopbackCapture`（端点回环）/ macOS `MacDesktopAudioCapture` / 其他平台虚拟回环输入设备 |
+| `loopback:device:<端点 ID>` | 指定播放设备的输出（**仅 Windows**） | `WasapiLoopbackCapture`（端点回环），`target` 传端点 ID |
 | `app:<exe 文件名>` | 定向程序（如 `app:chrome.exe`，**仅 Windows 10 2004+**） | `WasapiLoopbackCapture::setTargetProcess` → 进程级回环 |
+
+指定设备的要点（仅 Windows）：
+
+- 点击「系统输出」或「麦克风」直接使用系统默认设备。Windows 版点击右侧独立的 `>` 打开对应列表，可选择跟随默认设备或固定采集其中一个。列表中的重名设备以序号区分，选择按端点 ID 保存。
+- 指定设备离线期间面板显示「等待设备」，采集线程输出静音，每秒重试一次。初次建流失败立即提示。设备重连时给驱动 2 秒恢复，持续失败只提示一次，后台继续重试。
+- **端点 ID 要核对方向**（`IMMEndpoint::GetDataFlow`）：ID 来自存档，不能让一个播放设备的选择打开麦克风。
+- 打开音源面板无需枚举。展开子菜单时只刷新对应的播放设备、输入设备或程序列表。设备名另存为 `audio.deviceDisplayName`，离线时仍可显示。
 
 定向程序采集的要点（改这块前必读）：
 
