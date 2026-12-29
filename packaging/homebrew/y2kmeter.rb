@@ -1,9 +1,9 @@
 cask "y2kmeter" do
   arch arm: "Apple-Silicon", intel: "Intel"
 
-  version "3.9.0"
-  sha256 arm:   "535c545ee6075bc9fd8accdf8dfdc43bc3118e8678e9244578566579d6618b66",
-         intel: "19b6d7c2cdbb4213ed2779425489202eadf660729c8c5463095d52f827c6bb9d"
+  version "3.9.1"
+  sha256 arm:   "0b8eb75191d6edf461ae81b0a13e70afc13c6bfb2509d3df188335253984824f",
+         intel: "a525ab495255e2fdaf6be8ea935d1cdd00d9f169124b2f901773751a05e8b35e"
 
   url "https://github.com/sweetorange1/Y2Kmeter/releases/download/v#{version}/Y2Kmeter-#{version}-#{arch}.dmg"
   name "Y2Kmeter"
@@ -18,11 +18,11 @@ cask "y2kmeter" do
   depends_on macos: ">= :monterey"
 
   on_arm do
-    pkg "Y2Kmeter-3.9.0-macOS-Apple-Silicon-M-Series-arm64-f863dc41.pkg"
+    pkg "Y2Kmeter-3.9.1-macOS-Apple-Silicon-M-Series-arm64-c4057c5a.pkg"
   end
 
   on_intel do
-    pkg "Y2Kmeter-3.9.0-macOS-Intel-Mac-x86_64-f863dc41.pkg"
+    pkg "Y2Kmeter-3.9.1-macOS-Intel-Mac-x86_64-c4057c5a.pkg"
   end
 
   uninstall pkgutil: [
