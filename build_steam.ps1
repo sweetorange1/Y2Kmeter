@@ -219,6 +219,18 @@ try
         Copy-Item -LiteralPath $src -Destination (Join-Path $script:Content $name) -Force
     }
 
+    # Include headless AI CLI console shim (y2kmeter.com) and SKILL.md when built
+    $cliShimSrc = Join-Path $script:ExeDir 'y2kmeter.com'
+    if (Test-Path -LiteralPath $cliShimSrc)
+    {
+        Copy-Item -LiteralPath $cliShimSrc -Destination (Join-Path $script:Content 'y2kmeter.com') -Force
+    }
+    $skillMdSrc = Join-Path $script:RepoRoot 'SKILL.md'
+    if (Test-Path -LiteralPath $skillMdSrc)
+    {
+        Copy-Item -LiteralPath $skillMdSrc -Destination (Join-Path $script:Content 'SKILL.md') -Force
+    }
+
     # --------------------------------------------------
     # 4. Assets (same layout as the existing depot)
     # --------------------------------------------------

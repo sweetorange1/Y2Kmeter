@@ -132,7 +132,7 @@
       "description": "Steam 版只构建 Standalone。VST3 不参与，避免把 Steam 依赖带进插件产物。",
       "configurePreset": "steam",
       "configuration": "Release",
-      "targets": [ "Y2Kmeter_Standalone" ]
+      "targets": [ "Y2Kmeter_Standalone", "Y2Kmeter_cli_shim" ]
     },
     {
       "name": "steam-ninja-release",
@@ -140,7 +140,7 @@
       "description": "Ninja 版本，供 CLion 的 Visual Studio + Ninja 工具链使用；构建目录 build-steam-ninja。",
       "configurePreset": "steam-ninja",
       "configuration": "Release",
-      "targets": [ "Y2Kmeter_Standalone" ]
+      "targets": [ "Y2Kmeter_Standalone", "Y2Kmeter_cli_shim" ]
     },
     {
       "name": "clangd-msvc",
