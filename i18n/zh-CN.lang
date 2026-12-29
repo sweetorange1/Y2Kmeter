@@ -382,11 +382,11 @@
 
 "Pixel spectrogram: frequency over time, scrolling continuously." = "像素语谱图：频率随时间连续滚动。"
 "Real-time spectrogram: frequency over time, scrolling continuously." = "实时语谱图：随时间持续滚动的频率能量瀑布。"
-"Colourmap, floor/ceiling/contrast/tilt, sharpening, smoothing, pixel size, frequency range, grid, direction and speed sit behind the gear button." = "色谱、底噪门限/峰值上限/对比度/高频倾斜、锐化、平滑、像素大小、频率范围、网格、滚动方向与速度都在齿轮面板里。"
+"Open the View tab to set the direction and frequency order." = "在「视图」页顶部设置方向和频率顺序。"
 "Hover to read frequency, time and note name." = "悬停读取频率、时间与音名。"
 
 "3D spectrum waterfall seen from above - recent spectra roll back into the distance." = "俯视的 3D 频谱瀑布 —— 最近的频谱向远处滚动。"
-"Colour mode, depth direction and scroll speed sit behind the gear button." = "颜色模式、深度方向与滚动速度在齿轮面板里。"
+"Set frequency order, scroll speed and camera view in View. Choose a colour mode in Style." = "在「视图」里设置频率顺序、滚动速度和相机视角，在「样式」里选择颜色模式。"
 
 "Stereo field radar. Direction = L / R balance, distance = level." = "立体声场雷达。方向 = 左右平衡，距离 = 电平。"
 "Auto-scales to the recent peak; the dB rings show the current scale." = "按最近的峰值自动缩放；dB 环表示当前刻度。"
@@ -2054,7 +2054,6 @@
 "12-tone Circle-of-Fifths radial mandala with live chord constellation geometry." = "十二音五度圈星盘，实时绘制当前和弦几何连线。"
 "Sub-cent chromatic LED tuning bar (-50c..+50c) with scrolling pitch glide trace." = "亚音分高精度 LED 调音条（-50c..+50c）与音高滑音轨迹。"
 "Real-time pitch transcription, chord readout and sub-cent chromatic tuner." = "实时扒谱、和弦识别与亚音分调音表三合一模块。"
-"Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default); hold canvas to freeze." = "可在设置「显示」页签独立开关钢琴卷帘 / 五度圈星盘 / 调音表（默认全开）；按住画布可冻结。"
 "Tuning" = "细节"
 "All-in-one interactive audio-reactive visual playground (spawns with a random curated display mode)." = "四合一交互式音频驱动视觉舞台（每次添加模块自动随机开启一套精选显示模式）。"
 "Switch scenes & sub-modes in the Scene tab and tweak reactivity & HUD in the Tuning tab: Polar Radar, Retro Deck, Beat Matrix, and Glyph Matrix." = "在「场景」页签切换极坐标声环 / 模拟载体机 / 律动打击矩阵 / 故障字符矩阵及子玩法，在「细节」页签微调响应与装饰开关。"
@@ -2121,7 +2120,7 @@
 "X-Y and Liss auto-zoom to the signal peak with Theme, Dual Accent, studio palettes or dedicated 3-Band custom colours." = "X-Y 与利萨如会自动缩放到信号峰值，支持跟随主题、双强调撞色、演播室色板以及独立三频分色与自定义三频颜色。"
 "Display type, sync mode, colour scheme and scatter options sit behind the gear button." = "显示类型、同步模式、配色方案与散点设置都在齿轮面板里。"
 "- Colour by: pitch / loudness (with Theme / Dual Accent / Chromatic / studio colour maps), or dedicated sibilance highlight." = "- 着色依据：音高 / 响度（支持跟随主题 / 双强调撞色 / 十二音色谱 / 演播室色图）或专用人声齿音高亮。"
-"Speed, colour map, dual-channel split and sibilance threshold sit behind the gear button." = "滚动速度、配色色图、双声道分离与齿音阈值都在齿轮面板里。"
+"Set scroll direction, speed and channel layout in View. Adjust the sibilance threshold in Analysis." = "在「视图」里设置滚动方向、速度和声道布局，在「分析」里调整齿音阈值。"
 "Dot size, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "点大小、衰减速度、自动缩放、配色模式以及独立三频分色与自定义颜色都在齿轮面板里。"
 "Hold the canvas to freeze; pick a style preset, switch unified colour maps (Theme / Dual Accent / MiniMeter / Heat / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button." = "按住画布可冻结画面；点击齿轮可切换风格预设、统一演播室色图（跟随主题 / 双强调撞色 / MiniMeter / 热力 / 岩浆 / 炼狱 / 等离子 / 冰蓝 / 翠绿 / 单色 / 音高）或叠加最多 3 层编织轨迹。"
 
@@ -3173,10 +3172,10 @@
 "ON: clicking inside this module also pops floating emojis like clicking empty background space." = "开启：点击该模块内部互动时，也会像点击空白工作区一样往外蹦 Emoji。"
 "How much time slows down while holding the canvas (1x = live, 50x = classic slow-mo, far right = complete freeze)." = "按住画布时的时间放慢倍率（1x = 实时，50x = 经典慢放，拖到最右端为完全静止）。"
 "ON: holding the canvas completely freezes the waveform or scatter display until released." = "开：按住画布时完全静止冻结波形或散点画面，松开恢复实时。"
-"Press and hold the picture to slow it down (default 50x, adjustable up to complete freeze under the Hold tab), release to go live." = "按住画面可放慢时间（默认 50 倍，可在齿轮设置「互动」页签调倍率或设为完全静止），松开回到实时。"
+"Hold to slow down (50x by default), then release to resume. In Interact, adjust the slowdown or choose Complete freeze." = "按住画面可放慢播放（默认 50 倍），松开恢复实时显示。在「互动」里调整放慢倍率或开启完全静止。"
 "Display type, sync mode, colour scheme, scatter and hold slow-mo options sit behind the gear button." = "显示类型、同步模式、配色方案、散点与按住慢放设置都在齿轮面板里。"
 "Click or drag the vertical piano keys to audition pure sine waves with wave-pulse feedback; hold the roll canvas to freeze." = "点击或拖动左侧竖向钢琴键可试听对应音高的纯正弦波并触发光波反馈；按住卷帘画布可冻结画面。"
-"Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default)." = "可在设置「显示」页签独立开关钢琴卷帘 / 五度圈星盘 / 调音表（默认全开）。"
+"In View, toggle Piano roll, Chroma wheel and Tuner separately. All three are on by default." = "在「视图」里分别开关钢琴卷帘、五度圈星盘和调音表，默认全部开启。"
 "{0}FPS" = "{0}FPS"
 "120FPS" = "120FPS"
 "PALETTE PRESET" = "纯配色预设"
@@ -3328,6 +3327,7 @@
 "Editorial Minimal" = "极简杂志"
 "Font size" = "字体大小"
 "Card" = "铭牌"
+"Cover" = "封面"
 "Info" = "信息"
 "Branding" = "丝印"
 "Track / Project" = "歌名 / 工程名"
@@ -4869,7 +4869,7 @@
 "Exponential acoustic fisheye along the time axis: stretches recent beats wide to reveal transient island shapes while compressing older history." = "沿时间轴施加指数级声学鱼眼：将最新节拍横向拉伸展开以看清瞬态地形岛屿，同时平滑压缩较早历史。"
 "Beat markers" = "节拍刻度线"
 "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline." = "将实时节拍与小节脉冲刻度直接压印到滚动语谱图时间轴上。"
-"- Choose Standard or Theme exclusive under Colour. Contour has seven independent styles, L/R views, time warp and beat markers." = "- 在颜色页选择标准或主题限定。等高线页可单独调节七种风格、左右声道、时间扭曲与节拍标记。"
+"Choose Standard or Theme exclusive and adjust contours in Style. Set time warp in Analysis." = "在「样式」里选择标准或主题限定，调整等高线风格。在「分析」里设置时间轴鱼眼。"
 
 # Live visuals and band dynamics
 "Click for ripples. Drag the liquid and release to watch it spring back, even in silence. Choose a shape and a finish in settings." = "点击泛起波纹，拖动拉伸，松手回弹。停歌时也能玩。点齿轮可搭配造型和材质。"

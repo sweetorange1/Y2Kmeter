@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include "source/analysis/AnalyserHub.h"
@@ -325,12 +327,84 @@ namespace
                "LabRenderUtils Theme mode on light canvas must not invert luminance (B3)");
     }
 
+    void checkPlotDrawerControls (ModulePanel& panel)
+    {
+        ModuleControlDrawer drawer (panel);
+        const int width = drawer.getPreferredOuterWidth();
+        drawer.setSize (width, drawer.getPreferredTotalHeight (width));
+        drawer.ensureLayoutCurrent();
+        const auto verify = [&] (bool ok, const juce::String& what)
+        {
+            check (ok, (panel.getTitleText() + ": " + what).toRawUTF8());
+        };
+        verify (drawer.getActiveTabIndex() == 0 && drawer.getTabName (0) == "View",
+                "plot controls open on View");
+
+        // Follow the layout, including wrapped button rows, independently of the
+        // creation order and the old numeric values stored in presets.
+        std::vector<juce::Component*> controls;
+        for (auto* child : drawer.getChildren())
+            if (auto* viewport = dynamic_cast<juce::Viewport*> (child))
+                if (auto* inner = viewport->getViewedComponent())
+                    for (auto* control : inner->getChildren())
+                        if (control->isVisible() && ! control->getBounds().isEmpty())
+                            controls.push_back (control);
+        std::sort (controls.begin(), controls.end(), [] (const auto* a, const auto* b)
+        {
+            return a->getY() == b->getY() ? a->getX() < b->getX() : a->getY() < b->getY();
+        });
+
+        size_t cursor = 0;
+        auto checkRow = [&] (const char* id, std::initializer_list<std::pair<const char*, int>> choices)
+        {
+            const auto original = panel.getFullParamValue (id);
+            std::vector<juce::TextButton*> buttons;
+            for (auto [label, value] : choices)
+            {
+                auto* button = cursor < controls.size() ? dynamic_cast<juce::TextButton*> (controls[cursor]) : nullptr;
+                ++cursor;
+                if (! button || ! button->onClick || button->getButtonText() != label)
+                {
+                    verify (false, juce::String ("expected View button ") + label);
+                    return;
+                }
+                verify (button->getToggleState() == (original == value), juce::String (id) + " initial selection");
+                buttons.push_back (button);
+            }
+            size_t index = 0;
+            for (auto [label, value] : choices)
+            {
+                auto* selected = buttons[index++];
+                selected->onClick();
+                verify (panel.getFullParamValue (id) == value
+                        && (int) panel.saveModuleSpecificState().getProperty (id, -1) == value,
+                        juce::String (label) + " retains the original preset value");
+                for (auto* button : buttons)
+                    verify (button->getToggleState() == (button == selected), juce::String (label) + " feedback");
+            }
+            panel.setFullParamValue (id, original);
+            drawer.syncFromModule();
+            index = 0;
+            for (const auto& choice : choices)
+                verify (buttons[index++]->getToggleState() == (original == choice.second),
+                        juce::String (id) + " restores the selection after external updates");
+        };
+        const auto type = panel.getModuleType();
+        if (type == ModuleType::waveform || type == ModuleType::spectrogram)
+            checkRow ("direction", { { "Upwards", 2 }, { "Downwards", 3 }, { "Leftwards", 0 }, { "Rightwards", 1 } });
+        else if (type != ModuleType::spectrogram3d)
+            checkRow ("direction", { { "Upwards", 0 }, { "Downwards", 1 }, { "Leftwards", 2 }, { "Rightwards", 3 } });
+        if (type != ModuleType::waveform)
+            checkRow ("freqOrder", { { "Low to high", 0 }, { "High to low", 1 } });
+    }
+
     void testSpectrumDirections()
     {
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         AnalyserHub hub;
         hub.prepare (48000.0, 512);
         SpectrumModule spectrum (hub), restored (hub);
+        checkPlotDrawerControls (spectrum);
         spectrum.setVisible (true);
         spectrum.setSize (379, 239);
         spectrum.setGlHostAvailable (true);
@@ -531,6 +605,7 @@ namespace
     void testWaveformDirections (AnalyserHub& hub)
     {
         WaveformModule wave (hub), restored (hub);
+        checkPlotDrawerControls (wave);
         wave.setVisible (true);
         wave.setSize (257, 173);
         wave.setGlHostAvailable (true);
@@ -858,12 +933,8 @@ namespace
             {
                 sf.setParamValue ("bandColour", 1.0);
                 ModuleControlDrawer drawer (sf);
-                if (drawer.hasTabs())
-                {
-                    for (int t = 0; t < drawer.getTabCount(); ++t)
-                        if (drawer.getTabName (t) == "Colour")
-                            drawer.selectTab (t);
-                }
+                check (drawer.getTabName (1) == "Style", "StereoField colours share the Style page");
+                drawer.selectTab (1);
                 const int prefW = drawer.getPreferredOuterWidth();
                 const int collapsedH = drawer.getPreferredTotalHeight (prefW);
                 drawer.setBounds (0, 0, prefW, collapsedH);
@@ -894,6 +965,7 @@ namespace
         // 6. StereoMap, VuMeter, Loudness, Dynamics
         {
             StereoMapModule sm (hub);
+            checkPlotDrawerControls (sm);
             std::vector<ParamDef> defs;
             sm.buildParamDefs (defs);
             const auto* smC = findParam (defs, "colorMode");
@@ -979,6 +1051,7 @@ namespace
             // Spectrogram3DModule (4 tailored FFT modes + 6 3D visual styles defaulting to Floating Silk + 360-deg interactive orbit camera)
             defs.clear();
             Spectrogram3DModule s3d (hub);
+            checkPlotDrawerControls (s3d);
             s3d.setBounds (0, 0, 384, 256);
             s3d.buildParamDefs (defs);
             const auto* s3dFft   = findParam (defs, "fftMode");
@@ -1422,6 +1495,7 @@ namespace
         // 1. Default opt-in invariant & conditional param visibility
         {
             SpectrogramModule sgDef (hubA);
+            checkPlotDrawerControls (sgDef);
             check (sgDef.getContourMode() == SpectrogramModule::ContourMode::Off
                    && sgDef.getContourLevels() == 3
                    && sgDef.getChannelView() == SpectrogramModule::ChannelView::Mono
@@ -1450,7 +1524,7 @@ namespace
                    && pChan != nullptr && pChan->group == "Contour" && pChan->choices.size() == 3
                    && pWarp != nullptr && pWarp->group == "Contour"
                    && pBeat != nullptr && pBeat->group == "Contour",
-                   "Spectrogram exposes all 5 new parameters under the Contour tab");
+                   "Spectrogram preserves the five original Contour parameter definitions");
             check (! pLevels->visibleIf(), "contourLevels slider is hidden when contourMode == Off");
             sgDef.setFullParamValue ("displayStyle", 1);
             check (sgDef.isThemeExclusive() && ! pLevels->visibleIf() && sgDef.getFullParamValue ("contourMode") == 0,
@@ -1814,18 +1888,29 @@ namespace
                    && hashImage (imgTerracedVertical) != 0,
                    "Vertical scroll + Time Warp + Terraced + L/R Split renders cleanly in GL and CPU");
 
-            // Verify ModuleControlDrawer renders the new Contour tab cleanly with PinkXPLookAndFeel localization
+            // Each former Contour control must still be reachable through parameter focus.
             PinkXPLookAndFeel drawerLnf;
             ModuleControlDrawer drawer (sg);
             drawer.setLookAndFeel (&drawerLnf);
             const int dw = drawer.getPreferredOuterWidth();
-            drawer.selectTab (1); // 0=Colour, 1=Contour
+            drawer.setSize (dw, drawer.getTallestTabTotalHeight (dw));
+            check (drawer.getTabCount() == 4 && drawer.getTabName (0) == "View"
+                   && drawer.getTabName (1) == "Style" && drawer.getTabName (2) == "Analysis"
+                   && drawer.getTabName (3) == "Interact", "Spectrogram uses the four standard settings tabs");
+            const auto checkFocus = [&] (const char* id, int tab)
+            {
+                drawer.revealParam (id);
+                check (drawer.getActiveTabIndex() == tab && drawer.getHighlightedParamId() == id,
+                       (juce::String ("Spectrogram drawer focus: ") + id).toRawUTF8());
+            };
+            checkFocus ("channelView", 0);
+            checkFocus ("timeWarp", 2);
+            checkFocus ("contourMode", 1);
+            checkFocus ("contourLevels", 1);
+            checkFocus ("beatGrid", 1);
             const int dh = drawer.getPreferredTotalHeight (dw);
             drawer.setBounds (0, 0, dw, dh);
             drawer.ensureLayoutCurrent();
-            check (drawer.hasTabs() && drawer.getTabCount() >= 5 && drawer.getTabName (1) == "Contour"
-                   && drawer.getVisibleRowCount() == 5,
-                   "ModuleControlDrawer exposes Contour tab at index 1 with all 5 visible parameter rows");
 
             // Optional preview PNG export when Y2K_DUMP_SPECTROGRAM_PREVIEWS is set
             const auto dumpEnv = juce::SystemStats::getEnvironmentVariable ("Y2K_DUMP_SPECTROGRAM_PREVIEWS", {});
@@ -1862,7 +1947,7 @@ namespace
                 sg.setFullParamValue ("contourMode", 0);
                 sg.setFullParamValue ("displayStyle", 1);
                 drawer.syncFromModule();
-                drawer.selectTab (0);
+                drawer.selectTab (1); // Style includes the theme-exclusive display choice.
                 const auto displayH = drawer.getPreferredTotalHeight (dw);
                 drawer.setBounds (0, 0, dw, displayH);
                 drawer.ensureLayoutCurrent();

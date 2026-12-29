@@ -59,6 +59,8 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/i18n/Localisation.h"
 #include "source/standalone/MacAppLifecycle.h"
+#include "source/ui/ModuleControlDrawer.h"
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/DynamicsModule.h"
@@ -1379,6 +1381,72 @@ void testExclusiveStyle (const ModuleSpec& ms, ModulePanel& panel, ModulePanel& 
            label + " seeded layout shuffle selects only primary styles and leaves utility tools alone");
 }
 
+void testSettingsDrawer (const ModuleSpec& ms, ModulePanel& panel)
+{
+    const auto label = "M2.drawer " + juce::String (ms.name);
+    if (ms.styleId == nullptr || ! panel.hasControlPanel())
+    {
+        check (ms.styleId == nullptr && ! panel.hasControlPanel(), label + " uses its native menu");
+        return;
+    }
+
+    y2k::ui::ModuleStickyBackup::ScopedSuppress noUserNotes;
+    ModuleControlDrawer drawer (panel);
+    drawer.setSize (drawer.getPreferredOuterWidth(), 300);
+    std::vector<ParamDef> defs;
+    panel.buildFullParamDefs (defs);
+    const bool utility = ms.type == ModuleType::utility;
+    const auto originalTool = utility ? panel.getFullParamValue ("tool") : 0.0;
+    const auto* firstPage = utility ? "Tool" : ms.type == ModuleType::trackCard ? "Card"
+                                   : ms.type == ModuleType::recorder ? "Recording" : "View";
+
+    // Reuse one open drawer to exercise conditional rows across every Utility mode.
+    for (int mode = 0; mode < (utility ? y2k::util::kNumTools : 1); ++mode)
+    {
+        if (utility)
+        {
+            panel.setFullParamValue ("tool", mode);
+            drawer.syncFromModule();
+        }
+        const int count = drawer.getTabCount();
+        bool valid = count >= 2 && count <= 4 && drawer.getTabName (0) == firstPage
+                     && drawer.getTabName (count - 1) == "Interact"
+                     && (ms.type == ModuleType::recorder || drawer.getTabName (1) == "Style")
+                     && (! utility || panel.getFullParamValue ("tool") == mode);
+        juce::StringArray pages, misplaced;
+        int rows = 0;
+        for (int t = 0; t < count; ++t)
+        {
+            drawer.selectTab (t);
+            const auto title = y2k::tr (drawer.getTabName (t));
+            valid &= title.isNotEmpty() && ! pages.contains (title)
+                     && drawer.getActiveTabIndex() == t && drawer.getVisibleRowCount() > 0;
+            pages.add (title);
+            rows += drawer.getVisibleRowCount();
+        }
+
+        // The independent parameter list is also used by undo and preset restoration.
+        std::set<juce::String> visible;
+        for (const auto& def : defs)
+        {
+            if (def.visibleIf && ! def.visibleIf()) continue;
+            drawer.revealParam (def.id);
+            const auto tab = drawer.getActiveTabIndex();
+            const bool orientation = def.id == "direction" || def.id == "freqOrder" || def.id == "layoutDir";
+            const bool toy = def.id == ModulePanel::kParamToyInteract || def.id == ModulePanel::kParamToyEmojiBurst;
+            if (! visible.insert (def.id).second || drawer.getHighlightedParamId() != def.id
+                || (orientation && (tab != 0 || drawer.getTabName (tab) != "View"))
+                || (toy && tab != count - 1))
+                misplaced.add (def.id);
+        }
+        check (valid && rows == (int) visible.size() && misplaced.isEmpty(),
+               label + (utility ? "/" + juce::String (mode) : juce::String()) + " reaches every visible setting in <=4 tabs",
+               pages.joinIntoString ("/") + " rows=" + juce::String (rows) + "/" + juce::String ((int) visible.size())
+                   + " misplaced=" + misplaced.joinIntoString (", "));
+    }
+    if (utility) panel.setFullParamValue ("tool", originalTool);
+}
+
 void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector& director)
 {
     std::cout << "\n=== M2: Universal Default-ON Settings Toggle, Native Menus & Persistence ===\n";
@@ -1461,6 +1529,7 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
             check (blockedWhenOff && restoredOffOk && nativeType && actor && typeid (*actor) == *nativeType,
                    juce::String (ms.name) + " ToyDirector stays silent when disabled and resumes after restore");
         }
+        testSettingsDrawer (ms, *restoredOn);
         testPaletteChoices (ms, *restoredOn, *restored);
         if (ms.type == ModuleType::utility)
             restoredOn->setFullParamValue ("tool", (int) y2k::util::ToolKind::calculator);

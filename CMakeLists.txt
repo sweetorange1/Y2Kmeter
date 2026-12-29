@@ -773,6 +773,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModulePanel.cpp
   # 模块控制面板（v3.1 参数系统）：齿轮按钮展开的覆盖式参数抽屉
   source/ui/ModuleControlDrawer.h
+  source/ui/ModuleSettingsLayout.h
   source/ui/ModuleControlDrawer.cpp
   source/ui/ModuleWorkspace.h
   source/ui/ModuleWorkspace.cpp

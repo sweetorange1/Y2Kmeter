@@ -78,7 +78,7 @@ namespace y2k::help
                     "- Lissajous: mid / side figure\n"
                     "Pitch mode locks onto the fundamental (Multi or Single cycle); Recent scrolls freely.\n"
                     "X-Y and Liss auto-zoom to the signal peak with Theme, Dual Accent, studio palettes or dedicated 3-Band custom colours.\n"
-                    "Press and hold the picture to slow it down (default 50x, adjustable up to complete freeze under the Hold tab), release to go live.\n"
+                    "Hold to slow down (50x by default), then release to resume. In Interact, adjust the slowdown or choose Complete freeze.\n"
                     "Display type, sync mode, colour scheme, scatter and hold slow-mo options sit behind the gear button.");
 
             case ModuleType::spectrum:
@@ -87,6 +87,7 @@ namespace y2k::help
                     "- Hover the graph to read frequency, level and note name.\n"
                     "- Press and hold the mouse on the graph for bullet time: the "
                     "fall-off slows to 1/50 speed (ghost colour) until you release.\n"
+                    "Open the View tab to set the direction and frequency order.\n"
                     "Peak hold, sharpening, slope, curve style, channel view and FFT scale all sit behind the gear button.");
 
             case ModuleType::phase:
@@ -158,7 +159,7 @@ namespace y2k::help
                     "Scrolling waveform history.\n"
                     "- Colour by: pitch / loudness (with Theme / Dual Accent / Chromatic / studio colour maps), or dedicated sibilance highlight.\n"
                     "- Press and hold the picture to freeze it, release to continue from live.\n"
-                    "Speed, colour map, dual-channel split and sibilance threshold sit behind the gear button.\n"
+                    "Set scroll direction, speed and channel layout in View. Adjust the sibilance threshold in Analysis.\n"
                     "Hover to read time and level (the note name appears while frozen).");
 
             case ModuleType::vuMeter:
@@ -172,15 +173,15 @@ namespace y2k::help
                 return make (name,
                     "Real-time spectrogram: frequency over time, scrolling continuously.\n"
                     "- Press and hold the picture to freeze it, release to continue from live.\n"
-                    "- Choose Standard or Theme exclusive under Colour. Contour has seven independent styles, L/R views, time warp and beat markers.\n"
-                    "Colourmap, floor/ceiling/contrast/tilt, sharpening, smoothing, pixel size, frequency range, grid, direction and speed sit behind the gear button.\n"
+                    "Choose Standard or Theme exclusive and adjust contours in Style. Set time warp in Analysis.\n"
+                    "Open the View tab to set the direction and frequency order.\n"
                     "Hover to read frequency, time and note name.");
 
             case ModuleType::spectrogram3d:
                 return make (name,
                     "3D spectrum waterfall seen from above - recent spectra roll "
                     "back into the distance.\n"
-                    "Colour mode, depth direction and scroll speed sit behind the gear button.");
+                    "Set frequency order, scroll speed and camera view in View. Choose a colour mode in Style.");
 
             case ModuleType::stereoField:
                 return make (name,
@@ -195,6 +196,7 @@ namespace y2k::help
                     "- MONO: how much of each band survives a mono fold-down "
                     "(lower = more cancellation).\n"
                     "Press and hold for bullet time.\n"
+                    "Open the View tab to set the direction and frequency order.\n"
                     "Hover to read frequency, value and note name. Mode and FFT scale sit behind the gear button.");
 
             case ModuleType::virtuPet:
@@ -254,7 +256,7 @@ namespace y2k::help
                     "Real-time pitch transcription, chord readout and sub-cent chromatic tuner.\n"
                     "Uses 16384-pt harmonic matching, overtone cancellation and YIN sub-bass lock (works cleanly on piano, 808 bass and polyphonic chords).\n"
                     "Click or drag the vertical piano keys to audition pure sine waves with wave-pulse feedback; hold the roll canvas to freeze.\n"
-                    "Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default).");
+                    "In View, toggle Piano roll, Chroma wheel and Tuner separately. All three are on by default.");
 
             case ModuleType::visualStage:
                 return make (name,

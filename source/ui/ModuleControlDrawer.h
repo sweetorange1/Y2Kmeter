@@ -15,8 +15,8 @@
 //     模块本身处于浮动态时提升为独立临时桌面窗口），完全不遮挡模块本身的实时显示；
 //   · 顶部带精致的 PinkXP 迷你标题条（显示所属模块名 + 关闭 × 按钮），支持鼠标拖拽
 //     自由微调位置，按 Esc 或点击外部空白处自动收起；
-//   · 参数分组 >= 2 且可见参数 > 6 时自动启用 PinkXP 分类标签条（跨标签宽度恒定，
-//     切换标签零横向抖动、高度平滑贴合当前标签内容）；简单模块则单页直接展示；
+//   · ModuleSettingsLayout 统一定义每个模块的 2～4 个页签，移除没有可见参数的页。
+//     各页共用同一宽度，高度随内容调整，单组控件直接显示；
 //   · 每组控件收进带细描边与自适应底色的卡片中：
 //       choice  → >=4 项或换行时采用标签置顶 + 全宽均衡按钮网格；2~3 项单行齐平
 //       toggle  → 同组相邻两个开关在宽度充足且零截断时自动双列并排，否则回落单列
@@ -116,6 +116,13 @@ private:
     struct Row
     {
         ParamDef def;
+        // Scroll modules store Left/Right/Up/Down. Draw and focus buttons in
+        // Up/Down/Left/Right order without renumbering the saved choices.
+        bool horizontalDirectionsFirst = false;
+        int choiceValue (int button) const noexcept
+        {
+            return horizontalDirectionsFirst ? (button + 2) % 4 : button;
+        }
         bool visible = true;                                    // visibleIf 结果
         bool shownOnActivePage = false;                         // 当前激活标签页是否展示此行
         juce::Rectangle<int> labelRect;                         // inner 坐标

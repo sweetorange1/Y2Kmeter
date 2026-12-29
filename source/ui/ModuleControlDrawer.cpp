@@ -2,6 +2,7 @@
 #include "source/ui/DevicePanel.h"
 #include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/ModuleControlDrawer.h"
+#include "source/ui/ModuleSettingsLayout.h"
 #include "source/ui/ModuleGeometry.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/i18n/Localisation.h"
@@ -1839,6 +1840,7 @@ void ModuleControlDrawer::rebuild()
 
     std::vector<ParamDef> defs;
     owner.buildFullParamDefs (defs);
+    y2k::settings::arrangeDrawer (owner.getModuleType(), defs);
 
     const auto textInk = PinkXP::readableInkOn (getCardFillColour());
     bool hasAnyColourParam = false;
@@ -1856,11 +1858,15 @@ void ModuleControlDrawer::rebuild()
         {
             case ParamDef::Kind::choice:
             {
+                const auto type = owner.getModuleType();
+                row->horizontalDirectionsFirst = row->def.id == "direction" && row->def.choices.size() == 4
+                    && (type == ModuleType::waveform || type == ModuleType::spectrogram);
                 for (int i = 0; i < row->def.choices.size(); ++i)
                 {
-                    auto b = std::make_unique<juce::TextButton> (row->def.choices[i]);
+                    const int value = row->choiceValue (i);
+                    auto b = std::make_unique<juce::TextButton> (row->def.choices[value]);
                     b->setClickingTogglesState (false);
-                    b->onClick = [this, idx, i] { onParamChanged (idx, (double) i); };
+                    b->onClick = [this, idx, value] { onParamChanged (idx, (double) value); };
                     tip (*b);
                     markNoToy (*b);
                     inner.addAndMakeVisible (*b);
@@ -2387,7 +2393,7 @@ bool ModuleControlDrawer::syncFromModuleInternal()
         {
             case ParamDef::Kind::choice:
                 for (int i = 0; i < (int) r->btns.size(); ++i)
-                    r->btns[(size_t) i]->setToggleState (i == juce::roundToInt (v), juce::dontSendNotification);
+                    r->btns[(size_t) i]->setToggleState (r->choiceValue (i) == juce::roundToInt (v), juce::dontSendNotification);
                 break;
             case ParamDef::Kind::toggle:
                 if (! r->btns.empty())
