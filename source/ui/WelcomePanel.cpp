@@ -393,8 +393,9 @@ void WelcomePanel::syncButtons()
     for (auto* tile : colours) tile->syncColour();
     resetButton.setEnabled (workspace != nullptr && workspace->canRestoreVisualStyle());
     const auto id = workspace != nullptr ? workspace->getSelectedAudioSourceId() : juce::String{};
-    source.setToggleState (id == micId, juce::dontSendNotification);
-    output.setToggleState (id == systemId, juce::dontSendNotification);
+    // 指定了具体设备（input:device: / loopback:device:）也算选中了这一类来源
+    source.setToggleState (id.startsWith ("input:"), juce::dontSendNotification);
+    output.setToggleState (id.startsWith ("loopback:"), juce::dontSendNotification);
     repaint();
 }
 

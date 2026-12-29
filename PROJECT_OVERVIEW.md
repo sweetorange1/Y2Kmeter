@@ -584,9 +584,18 @@ main
 
 | sourceId | 含义 | 实现 |
 | --- | --- | --- |
-| `input:default` | 麦克风 / 默认输入设备 | JUCE `AudioDeviceManager` → `processBlock` |
+| `input:default` | 麦克风 / 默认输入设备 | Win `WasapiLoopbackCapture`（`defaultInput`）/ 其他平台 JUCE `AudioDeviceManager` → `processBlock` |
+| `input:device:<端点 ID>` | 指定的输入设备（**仅 Windows**） | 同上，`setCaptureMode` 的 `target` 传端点 ID |
 | `loopback:default` | 整机输出 | Win `WasapiLoopbackCapture`（端点回环）/ macOS `MacDesktopAudioCapture` / 其他平台虚拟回环输入设备 |
+| `loopback:device:<端点 ID>` | 指定播放设备的输出（**仅 Windows**） | `WasapiLoopbackCapture`（端点回环），`target` 传端点 ID |
 | `app:<exe 文件名>` | 定向程序（如 `app:chrome.exe`，**仅 Windows 10 2004+**） | `WasapiLoopbackCapture::setTargetProcess` → 进程级回环 |
+
+指定设备的要点（仅 Windows）：
+
+- **入口**：音源面板的「系统输出」「麦克风」按钮各弹出一个设备菜单，第一项 `Default (设备名)` 跟随系统默认设备，其后每个设备一项。宿主没给这两个菜单（`ModuleWorkspace::kOutputSourceMenu` / `kMicSourceMenu`）填条目时（macOS / Linux），按钮保持原样：点一下直接选默认设备。
+- **指定的设备不在就等它，不改采别的设备**：与定向程序同一原则。采集线程输出静音并每 1 秒重试，插回后自动接上；期间面板显示 "Waiting for device"（`isWaitingForTarget()`）。只有设备在、流却建不起来才弹窗。
+- **端点 ID 要核对方向**（`IMMEndpoint::GetDataFlow`）：ID 来自存档，不能让一个播放设备的选择打开麦克风。
+- 设备列表只在面板 / 菜单弹出前枚举（`WasapiLoopbackCapture::listEndpoints`）；设备名另存 `audio.deviceDisplayName`，设备没插时用它显示。
 
 定向程序采集的要点（改这块前必读）：
 

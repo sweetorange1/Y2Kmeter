@@ -969,11 +969,13 @@ public:
                             syncDropdownToCurrentDevice (*cachedEditor);
                     };
 
-                    // Source 下拉即将弹出 → 重新枚举"可定向采集的程序"并刷新条目
-                    //   （程序随时开关，列表只在用户要看的那一刻刷新，平时零开销）
+                    // Source 面板 / 菜单即将弹出 → 重新枚举输入 / 播放设备与"可定向采集的程序"并刷新条目
+                    //   （设备随时插拔、程序随时开关，列表只在用户要看的那一刻刷新，平时零开销）
                     y2kEditor->onAudioSourceListRequested = [this]()
                     {
-                        appTargets = appaudio::listCapturableApps();
+                        appTargets    = appaudio::listCapturableApps();
+                        inputDevices  = WasapiLoopbackCapture::listEndpoints (true);
+                        outputDevices = WasapiLoopbackCapture::listEndpoints (false);
                         if (cachedEditor != nullptr)
                             populateAudioSources (*cachedEditor);
                     };
@@ -1264,6 +1266,8 @@ public:
                     // 4.1) 恢复上次的 audio source（默认 "loopback:default"）
                     //   · "app:<exe>" = 定向程序采集（仅 Windows）。程序此刻没在运行也照常恢复：
                     //     采集器会等它启动。其他平台读到这种值时按"系统输出"处理。
+                    //   · "input:device:<端点 ID>" / "loopback:device:<端点 ID>" = 指定的设备（仅 Windows）。
+                    //     设备此刻不在也照常恢复，采集器会等它出现。其他平台读到时改用对应的默认设备。
                    #if JUCE_WINDOWS
                     appaudio::prewarmCapturableAppsAsync();
                    #endif
@@ -1272,6 +1276,10 @@ public:
                     rememberedAppExe         = appExeFromSourceId (savedSource);
                     rememberedAppDisplayName = rememberedAppExe.isNotEmpty()
                                                    ? getUserSettings().getValue ("audio.appDisplayName", {})
+                                                   : juce::String();
+                    rememberedDeviceId       = deviceIdFromSourceId (savedSource);
+                    rememberedDeviceName     = rememberedDeviceId.isNotEmpty()
+                                                   ? getUserSettings().getValue ("audio.deviceDisplayName", {})
                                                    : juce::String();
                     handleAudioSourceChanged (savedSource);
                     syncDropdownToCurrentDevice (*y2kEditor);
@@ -2318,8 +2326,7 @@ private:
             // list or query the audio session manager on a UI timer.
             if (!shuttingDown_ && !bootAborted && !audioSuspendedForTray_
                 && cachedEditor != nullptr && loopback != nullptr
-                && selectedAudioSourceId_.startsWith (kAppSourcePrefix)
-                && loopback->isWaitingForTargetProcess() != shownWaitingForApp_)
+                && loopback->isWaitingForTarget() != shownWaitingForTarget_)
                 populateAudioSources (*cachedEditor);
             pollWallpaperHealthTick();
            #endif
@@ -2990,12 +2997,14 @@ private:
         lastActiveTimestampMs_ = juce::Time::currentTimeMillis();
         s.setValue ("ui.lastActiveTimestampMs", juce::String (lastActiveTimestampMs_));
 
-        // getCurrentSourceId 已经封装了 loopback vs mic vs 定向程序 的判定
+        // getCurrentSourceId 已经封装了 loopback vs mic vs 定向程序、默认设备 vs 指定设备 的判定
         s.setValue ("audio.sourceId", getCurrentSourceId());
         // 定向程序采集：连同显示名一起记住 —— 下次启动时程序可能还没开，
         //   没法再从 exe 读版本信息，下拉里要有个像样的名字可显示。
         s.setValue ("audio.appDisplayName",
                     currentAppExe().isNotEmpty() ? currentAppDisplayName() : juce::String());
+        s.setValue ("audio.deviceDisplayName",
+                    currentDeviceId().isNotEmpty() ? currentDeviceDisplayName() : juce::String());
 
        #if ! JUCE_WINDOWS
         // 非 Windows：Output 语义走"虚拟回环输入设备"。记住上次命中的名字，
@@ -3065,6 +3074,10 @@ private:
     //                              sourceId = "input:default"
     //   2) System Output (Loopback) —— 系统默认渲染端点的混音输出（WASAPI loopback）
     //                              sourceId = "loopback:default"
+    //      Windows 上 1) 2) 各是一个子菜单：第一项 "Default (设备名)" 跟随系统默认设备，
+    //      其后每个设备一项，只采那一个设备：
+    //                              sourceId = "input:device:<端点 ID>" / "loopback:device:<端点 ID>"
+    //      · 当前选的设备即使被拔掉 / 不在列表里也保留一项（此时采集器在等它回来）。
     //   3) 定向程序（仅 Windows 10 2004+）—— 收在 "App Audio Capture" 子菜单里，
     //      每个**此刻正在出声**的程序一项（音频会话处于 Active 状态），
     //      只采那个程序（含子进程）的声音，同 OBS 的 Application Audio Capture。
@@ -3082,10 +3095,18 @@ private:
     {
         juce::Array<Y2KmeterAudioProcessorEditor::AudioSourceEntry> items;
 
+        shownWaitingForTarget_ = loopback != nullptr && loopback->isWaitingForTarget();
+
+       #if JUCE_WINDOWS
+        // 选项 1 / 2：输入设备子菜单、播放设备子菜单
+        addDeviceSources (items, inputDevices,  false);
+        addDeviceSources (items, outputDevices, true);
+       #else
         // 选项 1：麦克风输入（系统默认输入设备）
         items.add ({ "Microphone",
                      "input:default",
                      false });
+       #endif
 
         // 选项 2：系统输出回环（扬声器/耳机里正在播放的一切）
        #if JUCE_MAC
@@ -3099,7 +3120,7 @@ private:
                 items.add ({ y2k::tr ("Open System Settings"), "mac:settings", true, {}, true });
             items.add ({ y2k::tr ("Retry"), "mac:retry", true });
         }
-       #else
+       #elif ! JUCE_WINDOWS
         items.add ({ "Output", "loopback:default", true });
        #endif
 
@@ -3110,14 +3131,13 @@ private:
         const juce::StringArray appMenu  { kAppSubmenuName };
         const juce::StringArray restMenu { kAppSubmenuName, kAllAppsSubmenuName };
         const juce::String      currentExe = currentAppExe();
-        shownWaitingForApp_ = currentExe.isNotEmpty() && loopback != nullptr && loopback->isWaitingForTargetProcess();
-        const auto waitingPrefix = shownWaitingForApp_ ? y2k::tr ("Waiting for app") + " - " : juce::String();
+        const auto waitingPrefix = shownWaitingForTarget_ ? y2k::tr ("Waiting for app") + " - " : juce::String();
 
         auto addApp = [&] (const appaudio::AppAudioTarget& app, const juce::StringArray& menu, bool sepBefore = false)
         {
             // 当前目标沿用 currentExe 的大小写，保证与 getCurrentSourceId() 逐字相等
             const bool isCurrent = app.exeName.equalsIgnoreCase (currentExe);
-            items.add ({ (isCurrent ? waitingPrefix : juce::String()) + clipAppDisplayName (app.displayName),
+            items.add ({ (isCurrent ? waitingPrefix : juce::String()) + clipDisplayName (app.displayName),
                          makeAppSourceId (isCurrent ? currentExe : app.exeName),
                          true,
                          menu,
@@ -3137,7 +3157,7 @@ private:
         if (currentExe.isNotEmpty() && findAppTarget (currentExe) == nullptr)
         {
             // 当前目标已退出（采集器在等它回来）：哪个列表里都没有，单独保留一项
-            items.add ({ waitingPrefix + clipAppDisplayName (currentAppDisplayName()),
+            items.add ({ waitingPrefix + clipDisplayName (currentAppDisplayName()),
                          makeAppSourceId (currentExe),
                          true,
                          appMenu });
@@ -3165,6 +3185,79 @@ private:
         }
 
         editor.setAudioSourceItems (items, getCurrentSourceId());
+    }
+
+   #if JUCE_WINDOWS
+    // 一类设备的子菜单："Default (设备名)" + 每个设备一项 + 当前选的设备不在表里时单独保留的一项
+    void addDeviceSources (juce::Array<Y2KmeterAudioProcessorEditor::AudioSourceEntry>& items,
+                           const juce::Array<WasapiLoopbackCapture::EndpointInfo>&      devices,
+                           bool                                                         isOutput) const
+    {
+        const juce::StringArray menu { isOutput ? ModuleWorkspace::kOutputSourceMenu : ModuleWorkspace::kMicSourceMenu };
+        const juce::String      prefix     = isOutput ? kOutputDevicePrefix : kInputDevicePrefix;
+        const juce::String      currentId  = selectedAudioSourceId_.startsWith (prefix) ? currentDeviceId() : juce::String();
+        bool                    hasCurrent = currentId.isEmpty();
+
+        juce::String defaultName;
+        for (const auto& device : devices)
+            if (device.isDefault)
+                defaultName = device.name;
+
+        // 设备名嵌在中间，显示层的整串翻译对不上，这里就按当前界面语言拼好
+        items.add ({ defaultName.isEmpty() ? y2k::tr ("Default")
+                                           : y2k::trf ("Default ({0})", clipDisplayName (defaultName)),
+                     isOutput ? "loopback:default" : "input:default",
+                     isOutput,
+                     menu });
+
+        auto addDevice = [&] (const juce::String& id, const juce::String& name, bool isCurrent, bool sepBefore)
+        {
+            const auto waiting = isCurrent && shownWaitingForTarget_ ? y2k::tr ("Waiting for device") + " - "
+                                                                     : juce::String();
+            items.add ({ waiting + clipDisplayName (name), prefix + id, isOutput, menu, sepBefore });
+        };
+
+        bool first = true;
+        for (const auto& device : devices)
+        {
+            const bool isCurrent = device.id == currentId;
+            hasCurrent = hasCurrent || isCurrent;
+            addDevice (device.id, device.name, isCurrent, std::exchange (first, false));
+        }
+
+        if (! hasCurrent)
+            addDevice (currentId, currentDeviceDisplayName(), true, first);
+    }
+   #endif
+
+    // 指定设备的 sourceId（"input:device:<端点 ID>" / "loopback:device:<端点 ID>"）→ 端点 ID；
+    //   不是这种 sourceId 时返回空串（= 跟随默认设备 / 定向程序）。
+    static juce::String deviceIdFromSourceId (const juce::String& sourceId)
+    {
+        for (const char* prefix : { kInputDevicePrefix, kOutputDevicePrefix })
+            if (sourceId.startsWith (prefix))
+                return sourceId.fromFirstOccurrenceOf (prefix, false, false).trim();
+        return {};
+    }
+
+    // Only an explicit input selection may start the microphone.
+    static bool isInputSourceId (const juce::String& sourceId)
+    {
+        return sourceId == "input:default" || sourceId.startsWith (kInputDevicePrefix);
+    }
+
+    juce::String currentDeviceId() const { return deviceIdFromSourceId (selectedAudioSourceId_); }
+
+    // 当前指定设备的显示名：列表里有就用列表的，其次用记住的，最后退回端点 ID
+    juce::String currentDeviceDisplayName() const
+    {
+        const auto id = currentDeviceId();
+        for (const auto* devices : { &inputDevices, &outputDevices })
+            for (const auto& device : *devices)
+                if (device.id == id)
+                    return device.name;
+
+        return rememberedDeviceName.isNotEmpty() && id == rememberedDeviceId ? rememberedDeviceName : id;
     }
 
     // "app:<exe>" 形式的 sourceId（定向程序采集）的构造 / 反解。
@@ -3207,8 +3300,8 @@ private:
                    : appaudio::fallbackDisplayName (exe);
     }
 
-    // 版本资源里的描述偶尔很长，下拉菜单里截一下
-    static juce::String clipAppDisplayName (const juce::String& name)
+    // 版本资源里的描述、声卡的设备名偶尔很长，下拉菜单里截一下
+    static juce::String clipDisplayName (const juce::String& name)
     {
         constexpr int maxChars = 40;
         return name.length() > maxChars ? name.substring (0, maxChars - 3).trimEnd() + "..."
@@ -3223,6 +3316,8 @@ private:
     //                         同时关闭 AudioDeviceManager 的物理设备（避免双路 push）
     //   · "input:default"    → 停掉 Loopback（若在跑），打开系统默认输入设备
     //                         （让 AudioDeviceManager 自己挑当前 deviceType 下的默认）
+    //   · "loopback:device:<端点 ID>" / "input:device:<端点 ID>"
+    //                        → （仅 Windows）只采指定的播放 / 输入设备，不在就等它回来；
     //   · "app:<exe>"        → （仅 Windows）同一个采集器改成进程级回环，只采该程序；
     //                         连接失败后保留用户选择，绝不扩大采集范围。
     // ----------------------------------------------------
@@ -3241,12 +3336,19 @@ private:
 
         if (pluginHolder == nullptr) return;
 
-        // Only an explicit input selection may start the microphone.
-        const bool isLoopback = sourceId != "input:default";
+        const bool isLoopback = ! isInputSourceId (sourceId);
         selectedAudioSourceId_ = isLoopback ? "loopback:default" : "input:default";
        #if JUCE_WINDOWS
+        const juce::String deviceId = deviceIdFromSourceId (sourceId);
         if (const auto exe = appExeFromSourceId (sourceId); exe.isNotEmpty())
             selectedAudioSourceId_ = makeAppSourceId (exe);
+        else if (deviceId.isNotEmpty())
+            selectedAudioSourceId_ = (isLoopback ? kOutputDevicePrefix : kInputDevicePrefix) + deviceId;
+
+        // 趁设备还在列表里记住它的名字：被拔掉、下次启动时没插，都还有个像样的名字可显示
+        const auto deviceName = deviceId.isNotEmpty() ? currentDeviceDisplayName() : juce::String();
+        rememberedDeviceId   = deviceId;
+        rememberedDeviceName = deviceName;
        #endif
 
         // 节拍 / 调性：输入源切换（麦克风 ↔ 系统 Loopback）后，
@@ -3282,14 +3384,15 @@ private:
             const auto mode = appExe.isEmpty()
                                   ? WasapiLoopbackCapture::CaptureMode::systemLoopback
                                   : WasapiLoopbackCapture::CaptureMode::processLoopback;
-            if (startWindowsAudioCapture (mode, appExe, /*silentErrors=*/false))
+            const juce::String target = appExe.isEmpty() ? deviceId : appExe;
+            if (startWindowsAudioCapture (mode, target, /*silentErrors=*/false))
             {
                 DBG ("[Y2K] WASAPI Loopback capture scheduled asynchronously.");
                 return;
             }
 
             handleWindowsCaptureStartFailure (mode,
-                                              appExe,
+                                              target,
                                               WasapiLoopbackCapture::ErrorCode::unsupportedOs,
                                               loopback != nullptr ? loopback->getLastError() : y2k::tr ("(unknown)"),
                                               /*silentErrors=*/false);
@@ -3328,15 +3431,15 @@ private:
         }
 
        #if JUCE_WINDOWS
-        // Windows "Microphone Input"：统一走 WasapiLoopbackCapture 后台常驻 Pro-Audio 线程采集默认 eCapture 端点，
+        // Windows "Microphone Input"：统一走 WasapiLoopbackCapture 后台常驻 Pro-Audio 线程采集 eCapture 端点（默认或指定），
         //   <0.1ms 无阻塞完成切换，彻底消除 JUCE AudioDeviceManager 在 UI 主线程同步开关 WASAPI 设备的卡顿。
         virtualLoopbackInputActive.store (false, std::memory_order_release);
         if (! startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode::defaultInput,
-                                        {},
+                                        deviceId,
                                         /*silentErrors=*/false))
         {
             handleWindowsCaptureStartFailure (WasapiLoopbackCapture::CaptureMode::defaultInput,
-                                              {},
+                                              deviceId,
                                               WasapiLoopbackCapture::ErrorCode::openFailed,
                                               loopback != nullptr ? loopback->getLastError() : y2k::tr ("(unknown)"),
                                               /*silentErrors=*/false);
@@ -3513,14 +3616,15 @@ private:
     }
 
     // ----------------------------------------------------
-    // Windows WASAPI 三合一非阻塞采集切换（整机回环 / 定向程序回环 / 默认麦克风输入）
+    // Windows WASAPI 三合一非阻塞采集切换（播放端点回环 / 定向程序回环 / 麦克风输入）
+    //   target：定向程序的 exe 名，或指定设备的端点 ID；空 = 跟随系统默认设备
     //   · UI 线程耗时 < 0.1 ms：SpinLock 瞬时切断旧回调 + Win32 事件 0 ms 唤醒常驻后台线程热切换；
     //   · 单一常驻后台线程串行推送 AnalyserHub，零并发 pushStereo / prepare 竞态；
     //   · 保留物理单声道(1) / 立体声(2) 通道计权，避免单声道麦克风 LUFS +3.01 dB 偏差。
     // ----------------------------------------------------
    #if JUCE_WINDOWS
     void handleWindowsCaptureStartFailure (WasapiLoopbackCapture::CaptureMode failedMode,
-                                           const juce::String&                appExe,
+                                           const juce::String&                target,
                                            WasapiLoopbackCapture::ErrorCode   code,
                                            const juce::String&                errMsg,
                                            bool                               silentErrors)
@@ -3535,7 +3639,7 @@ private:
                     y2k::ui::PinkAlertIcon::warning,
                     y2k::tr ("Application audio capture error"),
                     y2k::tr ("Failed to capture audio from this app:") + "\n"
-                        + appExe + "\n" + errorDetail,
+                        + target + "\n" + errorDetail,
                     { y2k::tr ("OK") });
             }
             if (cachedEditor != nullptr)
@@ -3550,7 +3654,9 @@ private:
                 y2k::ui::PinkXPAlertDialog::showAsync (
                     y2k::ui::PinkAlertIcon::warning,
                     y2k::tr ("System Loopback error"),
-                    y2k::tr ("Failed to start system output loopback:") + "\n"
+                    (target.isEmpty() ? y2k::tr ("Failed to start system output loopback:")
+                                      : y2k::tr ("Failed to capture audio from this playback device:")
+                                            + "\n" + currentDeviceDisplayName()) + "\n"
                         + errorDetail,
                     { y2k::tr ("OK") });
             }
@@ -3578,7 +3684,9 @@ private:
                 y2k::ui::PinkXPAlertDialog::showAsync (
                     y2k::ui::PinkAlertIcon::warning,
                     y2k::tr ("Audio input error"),
-                    y2k::tr ("Failed to open the default input device:") + "\n" + errorDetail,
+                    (target.isEmpty() ? y2k::tr ("Failed to open the default input device:")
+                                      : y2k::tr ("Failed to open this input device:")
+                                            + "\n" + currentDeviceDisplayName()) + "\n" + errorDetail,
                     { y2k::tr ("OK") });
             }
         }
@@ -3588,7 +3696,7 @@ private:
     }
 
     bool startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode mode,
-                                   const juce::String&                targetExe,
+                                   const juce::String&                target,
                                    bool                               silentErrors)
     {
         if (pluginHolder == nullptr || pluginHolder->processor == nullptr)
@@ -3606,7 +3714,7 @@ private:
         // 已经在以同一模式采集同一目标：什么都不用动
         if (loopback->isRunning()
             && loopback->getCaptureMode() == mode
-            && loopback->getTargetProcess().equalsIgnoreCase (targetExe))
+            && loopback->getCaptureTarget().equalsIgnoreCase (target))
         {
             loopbackActive.store (wantLoopbackFlag, std::memory_order_release);
             return true;
@@ -3616,7 +3724,7 @@ private:
 
         // 1) 非阻塞停掉旧流（SpinLock 立即切断旧回调 + Win32 事件 0ms 唤醒后台线程收尾）
         loopback->stop();
-        loopback->setCaptureMode (mode, targetExe);
+        loopback->setCaptureMode (mode, target);
 
         // 2) 确保 JUCE AudioDeviceManager 物理设备关闭，杜绝双线程并发写 AnalyserHub
         detachHolderCallback();
@@ -3679,11 +3787,11 @@ private:
         };
 
         auto alive = aliveFlag_;
-        loopback->onError = [this, alive, switchGen, mode, targetExe, silentErrors]
+        loopback->onError = [this, alive, switchGen, mode, target, silentErrors]
                             (WasapiLoopbackCapture::ErrorCode code, const juce::String& errMsg)
         {
             juce::MessageManager::callAsync (
-                [this, alive, switchGen, mode, targetExe, silentErrors, code, errMsg]()
+                [this, alive, switchGen, mode, target, silentErrors, code, errMsg]()
                 {
                     if (! alive->load (std::memory_order_acquire)
                         || shuttingDown_
@@ -3691,14 +3799,14 @@ private:
                         || switchGen != audioSwitchGeneration_)
                         return;
 
-                    handleWindowsCaptureStartFailure (mode, targetExe, code, errMsg,
+                    handleWindowsCaptureStartFailure (mode, target, code, errMsg,
                                                       silentErrors);
                 });
         };
 
         const juce::String targetLabel = (mode == WasapiLoopbackCapture::CaptureMode::defaultInput)
-                                             ? juce::String ("mic")
-                                             : (targetExe.isEmpty() ? juce::String ("output") : targetExe);
+                                             ? "mic " + target
+                                             : (target.isEmpty() ? juce::String ("output") : target);
         juce::ignoreUnused (targetLabel);
 
         if (! loopback->start())
@@ -4594,7 +4702,7 @@ private:
         if (! audioSuspendedForTray_)
             return;
 
-        const bool wasLoopback = selectedAudioSourceId_ != "input:default";
+        const bool wasLoopback = ! isInputSourceId (selectedAudioSourceId_);
         audioSuspendedForTray_ = false;
 
         if (pluginHolder == nullptr)
@@ -4610,10 +4718,11 @@ private:
             const auto mode = appExe.isEmpty()
                                   ? WasapiLoopbackCapture::CaptureMode::systemLoopback
                                   : WasapiLoopbackCapture::CaptureMode::processLoopback;
-            if (! startWindowsAudioCapture (mode, appExe, /*silentErrors=*/true))
+            const auto target = appExe.isEmpty() ? currentDeviceId() : appExe;
+            if (! startWindowsAudioCapture (mode, target, /*silentErrors=*/true))
             {
                 handleWindowsCaptureStartFailure (mode,
-                                                  appExe,
+                                                  target,
                                                   WasapiLoopbackCapture::ErrorCode::openFailed,
                                                   loopback != nullptr ? loopback->getLastError() : juce::String(),
                                                   /*silentErrors=*/true);
@@ -4622,7 +4731,7 @@ private:
         else
         {
             startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode::defaultInput,
-                                      {},
+                                      currentDeviceId(),
                                       /*silentErrors=*/true);
         }
         return;
@@ -6851,7 +6960,7 @@ private:
     Y2KmeterAudioProcessorEditor*                   cachedEditor = nullptr;
 
     juce::String                                    selectedAudioSourceId_ { "loopback:default" };
-    bool                                            shownWaitingForApp_ = false;
+    bool                                            shownWaitingForTarget_ = false;
     // WASAPI 采集器 —— Windows 下统一承载 Output（整机回环）、定向程序回环与 Microphone（默认录音端点）
     std::unique_ptr<WasapiLoopbackCapture>          loopback;
     std::atomic<bool>                               loopbackActive { false };
@@ -6869,11 +6978,22 @@ private:
     //   · rememberedAppDisplayName —— 当前目标的显示名。程序没在运行、读不到版本信息时
     //     用它显示；随 settings 持久化（audio.appDisplayName）
     static constexpr const char* kAppSourcePrefix = "app:";
-    static constexpr const char* kAppSubmenuName  = "App Audio Capture";   // Source 下拉里的子菜单名（翻译键）
+    static constexpr const char* kAppSubmenuName  = ModuleWorkspace::kAppSourceMenu; // Source 下拉里的子菜单名（翻译键）
     static constexpr const char* kAllAppsSubmenuName = "All Apps";         // 其下"没在出声的程序"二级子菜单名（翻译键）
     juce::Array<appaudio::AppAudioTarget>           appTargets;
     juce::String                                    rememberedAppExe;
     juce::String                                    rememberedAppDisplayName;
+
+    // 指定输入 / 播放设备（仅 Windows）。以下均只在消息线程访问。
+    //   · inputDevices / outputDevices —— 设备列表缓存（面板 / 菜单弹出前刷新）
+    //   · rememberedDevice*            —— 当前指定设备的 ID 与名字。设备不在时用它显示；
+    //     名字随 settings 持久化（audio.deviceDisplayName）
+    static constexpr const char* kInputDevicePrefix  = "input:device:";
+    static constexpr const char* kOutputDevicePrefix = "loopback:device:";
+    juce::Array<WasapiLoopbackCapture::EndpointInfo> inputDevices;
+    juce::Array<WasapiLoopbackCapture::EndpointInfo> outputDevices;
+    juce::String                                    rememberedDeviceId;
+    juce::String                                    rememberedDeviceName;
 
     // WASAPI 采集线程应用前置增益用的临时缓冲（与 macGainScratch 同思路）。
     //   只在采集线程内访问，预分配后避免逐块堆分配。

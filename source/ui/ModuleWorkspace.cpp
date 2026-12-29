@@ -2122,8 +2122,11 @@ juce::String ModuleWorkspace::selectedSourceLabel() const
     const auto idx = audioSourceBox.getSelectedId() - 1;
     if (idx < 0 || idx >= audioSourceItems.size()) return y2k::tr ("Source");
     const auto& item = audioSourceItems.getReference (idx);
+    // 默认设备在菜单里写作 "Default (设备名)"，按钮上仍用来源的名字；指定的设备直接用设备名
+    if (item.sourceId == "input:default") return y2k::tr (kMicSourceMenu);
+    if (item.sourceId.contains (":device:")) return item.displayName;
     if (item.sourceId == "loopback:default"
-        && (item.displayName == "Output" || item.displayName == y2k::tr ("Output") || item.displayName == "System Output (Loopback)"))
+        && (! item.submenuPath.isEmpty() || item.displayName == "Output" || item.displayName == y2k::tr ("Output") || item.displayName == "System Output (Loopback)"))
         return y2k::tr ("System output");
     return item.sourceId.startsWith ("app:") ? item.displayName : y2k::tr (item.displayName);
 }
@@ -2240,9 +2243,9 @@ ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : ow
     closeBtn.onClick = [this] { owner.dismissAudioPanel(); };
     resetBtn.setButtonText ("Reset gain");
     resetBtn.onClick = [this] { owner.gainSlider.setValue (0., juce::sendNotificationSync); };
-    outputBtn.onClick = [this] { owner.requestAudioSource ("loopback:default"); };
-    micBtn.onClick = [this] { owner.requestAudioSource ("input:default"); };
-    appsBtn.onClick = [this] { owner.showAppSources (appsBtn); };
+    outputBtn.onClick = [this] { owner.chooseSource (outputBtn, kOutputSourceMenu, "loopback:default"); };
+    micBtn.onClick = [this] { owner.chooseSource (micBtn, kMicSourceMenu, "input:default"); };
+    appsBtn.onClick = [this] { owner.showSourceMenu (appsBtn, kAppSourceMenu); };
     permissionsBtn.onClick = [this] { owner.requestAudioSource ("mac:settings"); };
     retryBtn.onClick = [this] { owner.requestAudioSource ("mac:retry"); };
     for (auto* b : std::array<juce::Button*, 7> { &closeBtn, &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn, &resetBtn })
@@ -2297,6 +2300,14 @@ void ModuleWorkspace::GainPopupBackdrop::Choice::paintButton (juce::Graphics& g,
     g.setFont (font);
     g.drawFittedText (label, lhs, juce::Justification::centredLeft, 1, .72f);
     line.removeFromLeft (PinkXP::ui (6));
+    if (opensMenu)
+    {
+        const auto arrowFont = PinkXP::SymbolGlyphs::buttonFont (">", 12.f, juce::Font::plain);
+        const int arrowWidth = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (">", arrowFont)) + 1;
+        g.setFont (arrowFont);
+        g.drawText (">", line.removeFromRight (arrowWidth), juce::Justification::centredRight, false);
+        line.removeFromRight (PinkXP::ui (6));
+    }
     g.setFont (PinkXP::SymbolGlyphs::buttonFont (detail, 12.f, juce::Font::plain));
     g.drawFittedText (detail, line, juce::Justification::centredRight, 1, .78f);
 }
@@ -2305,7 +2316,8 @@ void ModuleWorkspace::GainPopupBackdrop::sync()
 {
     const auto selected = owner.getSelectedAudioSourceId();
     const bool source = owner.audioSourceUiVisible;
-    bool apps = false, mic = false, output = false, settings = false, retry = false;
+    const bool apps = owner.firstSourceInMenu (kAppSourceMenu) >= 0;
+    bool mic = false, output = false, settings = false, retry = false;
     auto outputName = y2k::tr ("System output");
     for (auto& item : owner.audioSourceItems)
     {
@@ -2318,22 +2330,30 @@ void ModuleWorkspace::GainPopupBackdrop::sync()
         }
         if (item.sourceId == "mac:settings") settings = true;
         if (item.sourceId == "mac:retry") retry = true;
-        if (! item.submenuPath.isEmpty()) apps = true;
     }
-    auto sourceButton = [source] (Choice& b, bool exists, bool checked,
-                                 const juce::String& name, const juce::String& description)
+    auto sourceButton = [this, source] (Choice& b, bool exists, bool checked, const char* menuName,
+                                       const juce::String& name, const juce::String& description)
     {
         b.setVisible (source && exists);
         b.label = name;
         b.detail = description;
-        b.setButtonText (name + "    " + description);
+        b.opensMenu = owner.firstSourceInMenu (menuName) >= 0;
+        b.setButtonText (name + "    " + description + (b.opensMenu ? "  >" : ""));
         b.setTooltip (b.getButtonText());
         b.setToggleState (checked, juce::dontSendNotification);
     };
-    sourceButton (outputBtn, output, selected == "loopback:default", outputName, y2k::tr ("All computer audio"));
-    sourceButton (micBtn, mic, selected == "input:default", y2k::tr ("Microphone"), y2k::tr ("Default input"));
+    // 右侧说明：选了指定设备就写设备名，否则写默认来源的说明
+    auto deviceDetail = [this, &selected] (const char* devicePrefix, const char* defaultText)
+    {
+        return selected.startsWith (devicePrefix) ? owner.selectedSourceLabel() : y2k::tr (defaultText);
+    };
+    sourceButton (outputBtn, output, selected.startsWith ("loopback:"), kOutputSourceMenu, outputName,
+                  deviceDetail ("loopback:device:", "All computer audio"));
+    sourceButton (micBtn, mic, selected.startsWith ("input:"), kMicSourceMenu, y2k::tr (kMicSourceMenu),
+                  deviceDetail ("input:device:", "Default input"));
     const bool app = selected.startsWith ("app:");
-    sourceButton (appsBtn, apps, app, y2k::tr ("App audio"), (app ? owner.selectedSourceLabel() + "  " : juce::String()) + ">");
+    sourceButton (appsBtn, apps, app, kAppSourceMenu, y2k::tr ("App audio"),
+                  app ? owner.selectedSourceLabel() : juce::String());
     permissionsBtn.setVisible (source && settings);
     retryBtn.setVisible (source && retry);
     setTitle (y2k::tr (source ? "Source and gain" : "Meter gain"));
@@ -6286,18 +6306,30 @@ namespace
     }
 }
 
-void ModuleWorkspace::showAppSources (juce::Component& anchor)
+int ModuleWorkspace::firstSourceInMenu (const juce::String& menuName) const
+{
+    for (int i = 0; i < audioSourceItems.size(); ++i)
+        if (audioSourceItems.getReference (i).submenuPath[0] == menuName)   // 越界返回空串
+            return i;
+    return -1;
+}
+
+void ModuleWorkspace::chooseSource (juce::Component& anchor, const juce::String& menuName, const juce::String& defaultId)
+{
+    if (firstSourceInMenu (menuName) >= 0) showSourceMenu (anchor, menuName);
+    else requestAudioSource (defaultId);
+}
+
+void ModuleWorkspace::showSourceMenu (juce::Component& anchor, const juce::String& menuName)
 {
     if (onAudioSourceListRequested) onAudioSourceListRequested();
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
     juce::StringArray ids;
     for (const auto& it : audioSourceItems) ids.add (it.sourceId);
-    int first = 0;
-    while (first < audioSourceItems.size() && audioSourceItems.getReference (first).submenuPath.isEmpty()) ++first;
-    if (first == audioSourceItems.size()) return;
-    const juce::StringArray prefix { audioSourceItems.getReference (first).submenuPath[0] };
-    addAudioSourceMenuItems (menu, audioSourceItems, first, prefix, audioSourceBox.getSelectedId() - 1);
+    int first = firstSourceInMenu (menuName);
+    if (first < 0) return;
+    addAudioSourceMenuItems (menu, audioSourceItems, first, { menuName }, audioSourceBox.getSelectedId() - 1);
     auto opts = PinkXP::withFullScreenMenuArea (juce::PopupMenu::Options().withTargetComponent (anchor)
                                              .withDeletionCheck (*this), anchor);
     juce::Component::SafePointer<ModuleWorkspace> safe (this);

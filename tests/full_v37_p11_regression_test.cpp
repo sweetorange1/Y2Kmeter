@@ -3403,6 +3403,35 @@ void testToolbarReadoutMargins()
             actions &= ws.undo() && ws.getInputGainDb() == 6.f && gainEvents == 4;
             actions &= ws.redo() && ws.getInputGainDb() == 0.f && gainEvents == 5;
             actions &= ws.getSelectedAudioSourceId() == "input:default";
+
+            // Device menus: the buttons keep their source name and show the chosen device beside it.
+            auto* out  = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-output"));
+            auto* apps = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-app"));
+            bool devices = out != nullptr && apps != nullptr && ! mic->getButtonText().endsWith (">");
+            if (devices)
+            {
+                juce::Array<ModuleWorkspace::AudioSourceItem> perDevice;
+                perDevice.add ({ "Default (Desk Mic)", "input:default", false, { ModuleWorkspace::kMicSourceMenu } });
+                perDevice.add ({ "USB Interface", "input:device:{in}", false, { ModuleWorkspace::kMicSourceMenu }, true });
+                perDevice.add ({ "Default (Speakers)", "loopback:default", true, { ModuleWorkspace::kOutputSourceMenu } });
+                perDevice.add ({ "Headphones", "loopback:device:{out}", true, { ModuleWorkspace::kOutputSourceMenu }, true });
+
+                ws.setAudioSourceItems (perDevice, "loopback:default");
+                devices &= out->getToggleState() && ! mic->getToggleState() && ! apps->isVisible();
+                devices &= out->getButtonText().endsWith (">") && ! out->getButtonText().contains ("Speakers");
+                devices &= ws.getSelectedAudioSourceId() == "loopback:default";
+
+                ws.setAudioSourceItems (perDevice, "loopback:device:{out}");
+                devices &= out->getToggleState() && ! mic->getToggleState() && out->getButtonText().contains ("Headphones");
+
+                ws.setAudioSourceItems (perDevice, "input:device:{in}");
+                devices &= mic->getToggleState() && ! out->getToggleState() && mic->getButtonText().contains ("USB Interface");
+                devices &= ws.getSelectedAudioSourceId() == "input:device:{in}";
+
+                ws.setAudioSourceItems (items, "input:default");
+            }
+            check (devices, "T17.3b Output and Microphone show the selected device and do not count as app audio");
+
             actions &= ws.dismissAudioPanel() && !ws.isGainPopupVisible();
             ws.setPluginHostMode (true);
             ws.setAudioSourceUiVisible (false);
@@ -3450,6 +3479,12 @@ void dumpAudioPanels (const juce::File& dir)
                 ok &= savePng (img, dir.getChildFile (juce::String (lang) + "-" + suffix + ".png"));
             };
             capture ("system");
+            auto perDevice = items;
+            perDevice.getReference (0).submenuPath = { ModuleWorkspace::kMicSourceMenu };
+            perDevice.getReference (1).submenuPath = { ModuleWorkspace::kOutputSourceMenu };
+            perDevice.insert (2, { "Realtek Digital Output (Realtek USB Audio)", "loopback:device:{out}", true, { ModuleWorkspace::kOutputSourceMenu } });
+            ws.setAudioSourceItems (perDevice, "loopback:device:{out}");
+            capture ("device");
             ws.setSize (410, 460);
             ws.setAudioSourceItems (items, "app:player.exe");
             capture ("app");

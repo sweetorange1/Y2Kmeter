@@ -1268,6 +1268,12 @@ public:
         bool         separatorBefore = false; // 在该条目（或该子菜单首项）之前插一条分隔线
     };
 
+    // 音源面板三个按钮各自弹出的菜单（submenuPath 的第一级；同时是翻译键）。
+    //   宿主没给前两个菜单填条目时（macOS / Linux 不分设备），对应按钮直接选默认设备。
+    static constexpr const char* kOutputSourceMenu = "Output";
+    static constexpr const char* kMicSourceMenu    = "Microphone";
+    static constexpr const char* kAppSourceMenu    = "App Audio Capture";
+
     // 由 Editor/Standalone App 调用来填充下拉项
     //   · 调用时会保留当前选择（若 sourceId 仍存在则不触发回调）
     void setAudioSourceItems (const juce::Array<AudioSourceItem>& items,
@@ -1970,7 +1976,9 @@ private:
     juce::String gainReadout() const;
     void refreshAudioReadout();
     void requestAudioSource (const juce::String& id);
-    void showAppSources (juce::Component& anchor);
+    int  firstSourceInMenu (const juce::String& menuName) const;   // audioSourceItems 下标；没有这个菜单 = -1
+    void showSourceMenu (juce::Component& anchor, const juce::String& menuName);
+    void chooseSource (juce::Component& anchor, const juce::String& menuName, const juce::String& defaultId);
     void positionAudioPanel();
     juce::Slider     gainSlider;
     bool             gainPopupVisible = false;
@@ -2004,6 +2012,7 @@ private:
         {
             void paintButton (juce::Graphics&, bool, bool) override;
             juce::String label, detail;
+            bool opensMenu = false;   // 右端画 ">"（单独占位，说明文字再长也不会把它挤掉）
         };
         Choice outputBtn, micBtn, appsBtn;
         PinkXP::TitleBarCloseButton closeBtn;

@@ -2,8 +2,8 @@
 // WasapiLoopbackCapture.cpp
 //   使用裸 WASAPI 在单一常驻后台 Pro-Audio MTA 线程内完成三类实时音频采集（见头文件）：
 //
-//   A) systemLoopback —— 默认渲染端点（扬声器/耳机）混音输出回环
-//      - IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eConsole)
+//   A) systemLoopback —— 渲染端点（扬声器/耳机）混音输出回环
+//      - IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eConsole)，指定端点时改用 GetDevice(id)
 //      - 优先启用 AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK 事件驱动，
 //        老驱动不支持时自动无损降级至带 stopEvent 中断的 5ms 轮询
 //
@@ -11,8 +11,8 @@
 //      - ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ...)
 //      - 完成事件与 wakeAndStopEvent_ 通过 WaitForMultipleObjects 联合等待，stop() 0 ms 打断
 //
-//   C) defaultInput —— 默认录音端点（麦克风/声卡输入）原生 WASAPI 采集
-//      - IMMDeviceEnumerator::GetDefaultAudioEndpoint(eCapture, eMultimedia/eConsole)
+//   C) defaultInput —— 录音端点（麦克风/声卡输入）原生 WASAPI 采集
+//      - IMMDeviceEnumerator::GetDefaultAudioEndpoint(eCapture, eMultimedia/eConsole)，指定端点时改用 GetDevice(id)
 //      - 单次 GetMixFormat + Initialize(SHARED, EVENTCALLBACK)，省去 JUCE AudioDeviceManager
 //        在 UI 线程同步发起 1400+ 次 IsFormatSupported RPC 及反复重开输出设备的 300~1500 ms 卡顿
 //      - 保留物理单声道(1) / 立体声(2) 通道标记，保证单声道麦克风 LUFS 计权零 +3.01 dB 误差
@@ -35,6 +35,7 @@
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -405,9 +406,22 @@ namespace
         std::atomic<std::uint32_t> epoch_ { 1u };
     };
 
-    // 解析目标端点（eRender = 默认外放端点；eCapture = 默认录音端点，含无默认标记时的首活动设备兜底）
+    juce::String endpointIdOf (IMMDevice* device)
+    {
+        LPWSTR rawId = nullptr;
+        if (device == nullptr || FAILED (device->GetId (&rawId)) || rawId == nullptr)
+            return {};
+
+        const juce::String id (rawId);
+        CoTaskMemFree (rawId);
+        return id;
+    }
+
+    // 解析目标端点。wantedId 非空 = 只认这一个端点；空 = 系统默认端点
+    //   （eRender = 默认外放端点；eCapture = 默认录音端点，含无默认标记时的首活动设备兜底）
     juce::String resolveTargetEndpoint (IMMDeviceEnumerator*             enumerator,
                                         EDataFlow                        flow,
+                                        const std::wstring&              wantedId,
                                         ComPtr<IMMDevice>&               outDevice,
                                         std::wstring&                    outEndpointId,
                                         WasapiLoopbackCapture::ErrorCode& outCode)
@@ -420,6 +434,26 @@ namespace
         {
             outCode = WasapiLoopbackCapture::ErrorCode::openFailed;
             return "IMMDeviceEnumerator is null";
+        }
+
+        if (! wantedId.empty())
+        {
+            // 方向也要核对：ID 来自存档，绝不能让一个"播放设备"的选择打开麦克风。
+            ComPtr<IMMEndpoint> endpoint;
+            EDataFlow           actualFlow = eAll;
+            DWORD               state      = 0;
+            if (FAILED (enumerator->GetDevice (wantedId.c_str(), &outDevice)) || outDevice == nullptr
+                || FAILED (outDevice->GetState (&state)) || state != DEVICE_STATE_ACTIVE
+                || FAILED (outDevice.As (&endpoint)) || FAILED (endpoint->GetDataFlow (&actualFlow))
+                || actualFlow != flow)
+            {
+                outDevice.Reset();
+                outCode = WasapiLoopbackCapture::ErrorCode::noEndpoint;
+                return "The selected audio device is not available.";
+            }
+
+            outEndpointId = wantedId;
+            return {};
         }
 
         if (flow == eRender)
@@ -509,16 +543,19 @@ namespace
         JUCE_DECLARE_NON_COPYABLE (TargetWatch)
     };
 
-    // 默认端点热切换检测器（结合 IMMNotificationClient 原子代次 + 2s 低频兜底校验）
+    // 端点变化检测器（结合 IMMNotificationClient 原子代次 + 2s 低频兜底校验）：
+    //   跟随默认端点时 = 默认端点换了；指定端点时 = 那个端点不可用了
     class EndpointChangeWatch
     {
     public:
         EndpointChangeWatch (IMMDeviceEnumerator*      enumPtr,
                              EDataFlow                 dataFlow,
+                             std::wstring              requestedId,
                              std::wstring              activeId,
                              EndpointTopologyNotifier* notifierPtr)
             : enumerator (enumPtr),
               flow (dataFlow),
+              wantedId (std::move (requestedId)),
               currentId (std::move (activeId)),
               notifier (notifierPtr),
               seenEpoch (notifierPtr != nullptr ? notifierPtr->epoch() : 0u)
@@ -555,8 +592,8 @@ namespace
             ComPtr<IMMDevice>                dev;
             std::wstring                     latestId;
             WasapiLoopbackCapture::ErrorCode code = WasapiLoopbackCapture::ErrorCode::none;
-            if (resolveTargetEndpoint (enumerator, flow, dev, latestId, code).isNotEmpty() || dev == nullptr)
-                return true; // 默认端点消失（设备全部拔出）→ 退出当前流并进入静音重连等待
+            if (resolveTargetEndpoint (enumerator, flow, wantedId, dev, latestId, code).isNotEmpty() || dev == nullptr)
+                return true; // 目标端点消失（指定的设备被拔 / 设备全部拔出）→ 退出当前流并进入静音重连等待
 
             return ! latestId.empty() && (latestId != currentId);
         }
@@ -564,6 +601,7 @@ namespace
     private:
         IMMDeviceEnumerator*      enumerator = nullptr;
         EDataFlow                 flow       = eRender;
+        std::wstring              wantedId;
         std::wstring              currentId;
         EndpointTopologyNotifier* notifier   = nullptr;
         std::uint32_t             seenEpoch  = 0;
@@ -688,7 +726,7 @@ namespace
         return false;
     }
 
-    // 一条物理端点（eRender 回环 或 eCapture 默认麦克风）采集流的 RAII 封装
+    // 一条物理端点（eRender 回环 或 eCapture 麦克风）采集流的 RAII 封装
     struct EndpointStream
     {
         ComPtr<IAudioClient>        client;
@@ -713,6 +751,7 @@ namespace
 
         juce::String open (IMMDeviceEnumerator*             enumerator,
                            bool                             isInputCapture,
+                           const std::wstring&              wantedId,
                            const std::function<bool()>&     shouldAbort,
                            WasapiLoopbackCapture::ErrorCode& outCode)
         {
@@ -722,7 +761,7 @@ namespace
 
             ComPtr<IMMDevice> device;
             const juce::String resolveErr = resolveTargetEndpoint (
-                enumerator, isInputCapture ? eCapture : eRender, device, endpointId, outCode);
+                enumerator, isInputCapture ? eCapture : eRender, wantedId, device, endpointId, outCode);
             if (resolveErr.isNotEmpty() || device == nullptr)
                 return resolveErr;
 
@@ -1068,6 +1107,63 @@ namespace
     };
 } // namespace
 
+juce::Array<WasapiLoopbackCapture::EndpointInfo> WasapiLoopbackCapture::listEndpoints (bool isInput)
+{
+    juce::Array<EndpointInfo> result;
+    const EDataFlow flow = isInput ? eCapture : eRender;
+
+    ComApartment com;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDeviceCollection> devices;
+    UINT count = 0;
+    if (! com.ok
+        || FAILED (CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                     IID_PPV_ARGS (enumerator.GetAddressOf())))
+        || FAILED (enumerator->EnumAudioEndpoints (flow, DEVICE_STATE_ACTIVE, &devices))
+        || FAILED (devices->GetCount (&count)))
+        return result;
+
+    // 与采集线程用同一套默认端点判定，标出来的"默认"就是实际会采的那个
+    ComPtr<IMMDevice> defaultDevice;
+    std::wstring      defaultId;
+    ErrorCode         ignored = ErrorCode::none;
+    resolveTargetEndpoint (enumerator.Get(), flow, {}, defaultDevice, defaultId, ignored);
+
+    for (UINT i = 0; i < count; ++i)
+    {
+        ComPtr<IMMDevice>      device;
+        ComPtr<IPropertyStore> props;
+        if (FAILED (devices->Item (i, &device)))
+            continue;
+
+        EndpointInfo info;
+        info.id = endpointIdOf (device.Get());
+        if (info.id.isEmpty())
+            continue;
+
+        if (SUCCEEDED (device->OpenPropertyStore (STGM_READ, &props)))
+        {
+            PROPVARIANT value;
+            PropVariantInit (&value);
+            if (SUCCEEDED (props->GetValue (PKEY_Device_FriendlyName, &value))
+                && value.vt == VT_LPWSTR && value.pwszVal != nullptr)
+                info.name = juce::String (value.pwszVal).trim();
+            PropVariantClear (&value);
+        }
+        if (info.name.isEmpty())
+            info.name = info.id;
+
+        info.isDefault = (info.id == juce::String (defaultId.c_str()));
+        result.add (std::move (info));
+    }
+
+    std::sort (result.begin(), result.end(), [] (const EndpointInfo& a, const EndpointInfo& b)
+    {
+        return a.name.compareIgnoreCase (b.name) < 0;
+    });
+    return result;
+}
+
 WasapiLoopbackCapture::WasapiLoopbackCapture()
     : wakeAndStopEvent_ (CreateEventW (nullptr, TRUE, FALSE, nullptr))
 {
@@ -1088,8 +1184,8 @@ void WasapiLoopbackCapture::setTargetProcess (const juce::String& exeName)
     if (isRunning())
         return;
 
-    targetExeName = exeName.trim();
-    captureMode   = targetExeName.isEmpty() ? CaptureMode::systemLoopback
+    captureTarget = exeName.trim();
+    captureMode   = captureTarget.isEmpty() ? CaptureMode::systemLoopback
                                             : CaptureMode::processLoopback;
 }
 
@@ -1098,20 +1194,17 @@ void WasapiLoopbackCapture::setDefaultInputMode()
     if (isRunning())
         return;
 
-    targetExeName.clear();
+    captureTarget.clear();
     captureMode = CaptureMode::defaultInput;
 }
 
-void WasapiLoopbackCapture::setCaptureMode (CaptureMode mode, const juce::String& exeName)
+void WasapiLoopbackCapture::setCaptureMode (CaptureMode mode, const juce::String& target)
 {
     if (isRunning())
         return;
 
-    captureMode = mode;
-    if (mode == CaptureMode::processLoopback)
-        targetExeName = exeName.trim();
-    else
-        targetExeName.clear();
+    captureMode   = mode;
+    captureTarget = target.trim();
 }
 
 juce::String WasapiLoopbackCapture::getLastError() const
@@ -1218,7 +1311,7 @@ bool WasapiLoopbackCapture::start()
     atomicDesiredGen_.store (newGen, std::memory_order_release);
     wantRun_          = true;
     desiredMode_      = captureMode;
-    desiredTargetExe_ = targetExeName;
+    desiredTarget_    = captureTarget;
     running.store (true, std::memory_order_release);
 
     {
@@ -1322,7 +1415,7 @@ void WasapiLoopbackCapture::runWorkerLoop()
             std::uint64_t myGen     = 0;
             bool          myWantRun = false;
             CaptureMode   myMode    = CaptureMode::systemLoopback;
-            juce::String  myTargetExe;
+            juce::String  myTarget;
 
             {
                 std::lock_guard<std::mutex> lock (stateMutex_);
@@ -1332,7 +1425,7 @@ void WasapiLoopbackCapture::runWorkerLoop()
                 myGen       = desiredGen_;
                 myWantRun   = wantRun_;
                 myMode      = desiredMode_;
-                myTargetExe = desiredTargetExe_;
+                myTarget    = desiredTarget_;
                 ResetEvent (stopEvt);
             }
 
@@ -1354,11 +1447,11 @@ void WasapiLoopbackCapture::runWorkerLoop()
             }
 
             if (myMode == CaptureMode::defaultInput)
-                runEndpointOrInputCapture (myGen, /*isInputCapture=*/true, enumerator.Get(), notifier.Get());
+                runEndpointOrInputCapture (myGen, /*isInputCapture=*/true, myTarget, enumerator.Get(), notifier.Get());
             else if (myMode == CaptureMode::systemLoopback)
-                runEndpointOrInputCapture (myGen, /*isInputCapture=*/false, enumerator.Get(), notifier.Get());
+                runEndpointOrInputCapture (myGen, /*isInputCapture=*/false, myTarget, enumerator.Get(), notifier.Get());
             else
-                runProcessCapture (myGen, myTargetExe, enumerator.Get());
+                runProcessCapture (myGen, myTarget, enumerator.Get());
         }
 
         if (enumerator != nullptr && notifier != nullptr)
@@ -1370,10 +1463,12 @@ void WasapiLoopbackCapture::runWorkerLoop()
 }
 
 // ----------------------------------------------------------
-// A / C) 整机输出回环（isInputCapture=false）与 默认麦克风采集（isInputCapture=true）
+// A / C) 播放端点回环（isInputCapture=false）与 麦克风采集（isInputCapture=true）
+//   endpointId 空 = 跟随系统默认端点；非空 = 只采这一个，不在就等它回来
 // ----------------------------------------------------------
 void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
                                                        bool          isInputCapture,
+                                                       const juce::String& endpointId,
                                                        void*         rawEnumerator,
                                                        void*         rawNotifier)
 {
@@ -1390,6 +1485,8 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
         },
         /*silenceGraceMs=*/ isInputCapture ? 100.0 : 20.0);
 
+    const std::wstring wantedId (endpointId.toWideCharPointer());
+
     double fallbackSampleRate = 48000.0;
     int    fallbackChannels   = isInputCapture ? 1 : 2;
     bool   everStarted        = false;
@@ -1399,10 +1496,20 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
     {
         EndpointStream stream;
         ErrorCode      errCode = ErrorCode::none;
-        const juce::String err = stream.open (enumerator, isInputCapture, shouldAbort, errCode);
+        const juce::String err = stream.open (enumerator, isInputCapture, wantedId, shouldAbort, errCode);
 
         if (shouldAbort())
             return;
+
+        // 指定的设备不在（没插 / 被禁用）不算失败：同定向程序，静音等它出现
+        const bool targetMissing = ! wantedId.empty() && errCode == ErrorCode::noEndpoint;
+        waitingForTargetGen_.store (targetMissing ? gen : 0, std::memory_order_release);
+        if (targetMissing)
+        {
+            if (! waitInterruptibleMs (stopEvt, shouldAbort, 1000, &sink, fallbackSampleRate, fallbackChannels))
+                return;
+            continue;
+        }
 
         if (err.isEmpty() && stream.activeFormat != nullptr)
         {
@@ -1414,6 +1521,7 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
 
             EndpointChangeWatch endpointWatch (enumerator,
                                                isInputCapture ? eCapture : eRender,
+                                               wantedId,
                                                stream.endpointId,
                                                notifier);
             pumpCapture (stream.capture.Get(),
@@ -1541,21 +1649,23 @@ namespace y2k
 
     void WasapiLoopbackCapture::setTargetProcess (const juce::String& exeName)
     {
-        targetExeName = exeName.trim();
-        captureMode   = targetExeName.isEmpty() ? CaptureMode::systemLoopback : CaptureMode::processLoopback;
+        captureTarget = exeName.trim();
+        captureMode   = captureTarget.isEmpty() ? CaptureMode::systemLoopback : CaptureMode::processLoopback;
     }
 
     void WasapiLoopbackCapture::setDefaultInputMode()
     {
-        targetExeName.clear();
+        captureTarget.clear();
         captureMode = CaptureMode::defaultInput;
     }
 
-    void WasapiLoopbackCapture::setCaptureMode (CaptureMode mode, const juce::String& exeName)
+    void WasapiLoopbackCapture::setCaptureMode (CaptureMode mode, const juce::String& target)
     {
         captureMode   = mode;
-        targetExeName = (mode == CaptureMode::processLoopback) ? exeName.trim() : juce::String();
+        captureTarget = target.trim();
     }
+
+    juce::Array<WasapiLoopbackCapture::EndpointInfo> WasapiLoopbackCapture::listEndpoints (bool) { return {}; }
 
     bool WasapiLoopbackCapture::start()
     {
