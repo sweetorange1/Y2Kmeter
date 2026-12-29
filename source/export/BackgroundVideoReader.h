@@ -20,9 +20,10 @@ namespace y2k::video_export
 
 enum class BackgroundFit : int
 {
-    cover   = 0, // Fill entire frame, center-crop overflow (default for MV)
-    contain = 1, // Fit inside frame with black letterbox bars
-    stretch = 2  // Stretch to exact output frame size
+    cover   = 0, // Fill entire frame, center-crop overflow
+    contain = 1, // Fit inside frame with black letterbox/pillarbox bars
+    stretch = 2, // Stretch to exact output frame size
+    autoFit = 3  // Aspect-aware: cover when aspect ratio matches (<=15%), contain otherwise (never crops heads!)
 };
 
 struct BackgroundVideoInfo
@@ -112,11 +113,21 @@ inline void renderBackgroundOntoFrame (const juce::Image& src,
     const float clampedDim = juce::jlimit (0.0f, 0.95f, dim01);
     const uint32_t mul256 = static_cast<uint32_t> (std::lround ((1.0f - clampedDim) * 256.0f));
 
+    // Resolve aspect-aware autoFit: cover when aspect ratios align (<=15%), contain otherwise (never crops heads)
+    BackgroundFit resolvedFit = fit;
+    if (resolvedFit == BackgroundFit::autoFit)
+    {
+        const double srcAspect = (double) sw / (double) sh;
+        const double dstAspect = (double) outW / (double) outH;
+        const double diff = std::abs (srcAspect - dstAspect) / juce::jmax (0.01, dstAspect);
+        resolvedFit = (diff <= 0.15) ? BackgroundFit::cover : BackgroundFit::contain;
+    }
+
     // Compute source/destination mapping in floating-point space
     float srcX0 = 0.0f, srcY0 = 0.0f, srcW = (float) sw, srcH = (float) sh;
     int   dstX0 = 0, dstY0 = 0, dstW = outW, dstH = outH;
 
-    if (fit == BackgroundFit::cover)
+    if (resolvedFit == BackgroundFit::cover)
     {
         const double srcAspect = (double) sw / (double) sh;
         const double dstAspect = (double) outW / (double) outH;
@@ -131,7 +142,7 @@ inline void renderBackgroundOntoFrame (const juce::Image& src,
             srcY0 = 0.5f * ((float) sh - srcH);
         }
     }
-    else if (fit == BackgroundFit::contain)
+    else if (resolvedFit == BackgroundFit::contain)
     {
         const double scale = juce::jmin ((double) outW / (double) sw, (double) outH / (double) sh);
         dstW  = juce::jmax (1, juce::roundToInt (sw * scale));

@@ -203,7 +203,7 @@ struct OfflineExportSpec
     // Optional background video / static image composited underneath transparent backdrop
     juce::File                          backgroundVideoFile;
     juce::File                          backgroundImageFile;
-    BackgroundFit                       backgroundFit    = BackgroundFit::cover;
+    BackgroundFit                       backgroundFit    = BackgroundFit::autoFit;
     float                               backgroundDim    = 0.0f;
     bool                                backgroundLoop   = true;
     float                               overlayOpacity   = 1.0f;

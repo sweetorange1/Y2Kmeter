@@ -4,7 +4,8 @@
 // source/cli/AiVideoCli.h
 //   Headless AI-friendly CLI interface for Y2Kmeter.
 //   Subcommands:
-//     schema   - Output machine-readable JSON schema of all modules/skins/themes/presets
+//     schema   - Output machine-readable JSON schema of all modules/skins/themes/looks/presets
+//     looks    - List curated aesthetic/color-grading looks (skin + theme + colormap bundles)
 //     presets  - List built-in layout presets (including MV video-overlay HUDs)
 //     validate - Validate a job.json spec or CLI flags (probes audio & background media)
 //     preview  - Render a fast WYSIWYG PNG frame (or --filmstrip contact sheet)

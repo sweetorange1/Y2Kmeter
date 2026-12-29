@@ -69,17 +69,19 @@ Y2Kmeter v2.1.0 起内置完整 **Milkdrop 可视化引擎**：
 
 ## AI Agent 与命令行视频渲染（Headless CLI）
 
-Y2Kmeter 内置无窗离屏命令行渲染引擎（零 FFmpeg 依赖、不干扰桌面正在运行的实例、不改写用户配置），支持直接由 Claude Code / Codex / Cursor / Antigravity 等 AI Agent 驱动生成音频可视化视频，或将透明发光仪表直接叠加在 MV 背景视频上方。
+Y2Kmeter 内置无窗离屏命令行渲染引擎（零 FFmpeg 依赖、不干扰桌面正在运行的实例、不改写用户配置），内置 **12 套精选调色风格（`--look`）**、**13 套精选视频/MV 布局预设（`--preset`）** 与宽松兼容解析器，即便是早期/轻量 AI 模型也只需一条命令即可稳定出片。
 
-- **AI 接入文档**：给任意 AI 粘贴本仓库地址，或直接加载仓库内置的 [SKILL.md](SKILL.md) / [llms.txt](llms.txt)。
-- **Windows 免提权便携安装**：`irm https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.ps1 | iex`
+- **AI 接入文档**：给任意 AI 粘贴本仓库地址，或直接加载仓库内置的 [SKILL.md](SKILL.md) / [llms.txt](llms.txt)（含完整风格选型表与调色构图方法论）。
+- **免提权一键安装**：
+  - Windows PowerShell：`irm https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.ps1 | iex`
+  - macOS：`curl -fsSL https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.sh | bash`（或 `brew install --cask y2kmeter`）
 - **常用指令**：
   ```bash
-  y2kmeter schema                                       # 输出全部模块/参数/皮肤/主题 JSON Schema
-  y2kmeter presets --json                               # 查看内置视频布局与 MV 透明叠加预设
-  y2kmeter validate --spec job.json                     # 校验布局、参数与音视频素材
-  y2kmeter preview  --spec job.json --filmstrip 4 --out preview.png   # 1 秒出预览图供 AI 自检
-  y2kmeter render   --bg-video mv.mp4 --preset mv_hud_overlay --skin neon --out mv_out.mp4
+  y2kmeter looks                                        # 查看 12 套预设调色风格（皮肤+主题+色带联动）
+  y2kmeter presets                                      # 查看 13 套内置视频布局与 MV 透明叠加预设
+  y2kmeter schema --summary                             # 输出全部模块/参数/皮肤/主题/风格 JSON Schema
+  y2kmeter preview  --bg-video mv.mp4 --look cyber_pink --filmstrip 4 --out preview.png
+  y2kmeter render   --bg-video mv.mp4 --look cyber_pink --out mv_out.mp4   # 零配置一句话出片
   ```
 
 ---

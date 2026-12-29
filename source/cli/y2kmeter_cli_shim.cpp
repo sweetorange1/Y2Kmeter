@@ -48,6 +48,7 @@ bool isSyncCliInvocation (int argc, wchar_t** argv)
     const std::wstring cmd (argv[1]);
     return equalsIgnoreCase (cmd, L"schema")
         || equalsIgnoreCase (cmd, L"presets")
+        || equalsIgnoreCase (cmd, L"looks")
         || equalsIgnoreCase (cmd, L"validate")
         || equalsIgnoreCase (cmd, L"preview")
         || equalsIgnoreCase (cmd, L"render")
@@ -130,6 +131,7 @@ int wmain (int argc, wchar_t** argv)
     si.cb = sizeof (si);
     PROCESS_INFORMATION pi {};
 
+    const UINT prevOutCp = ::GetConsoleOutputCP();
     if (syncCli)
     {
         ::SetConsoleOutputCP (CP_UTF8);
@@ -187,6 +189,9 @@ int wmain (int argc, wchar_t** argv)
 
         if (job != nullptr)
             ::CloseHandle (job);
+
+        if (prevOutCp != 0 && prevOutCp != CP_UTF8)
+            ::SetConsoleOutputCP (prevOutCp);
     }
 
     ::CloseHandle (pi.hThread);

@@ -280,11 +280,16 @@ bool parseHexRgb (const juce::String& raw, y2kpal::Rgb8& out)
 bool parseVideoFormat (const juce::String& raw, y2k::video_export::VideoExportFormat& out)
 {
     const auto k = normalizeKey (raw);
-    if (k == "16x9" || k == "16:9" || k == "landscape" || k == "landscape16x9" || k == "horizontal")
+    if (k == "16x9" || k == "16:9" || k == "landscape" || k == "landscape16x9" || k == "horizontal"
+        || k == "widescreen" || k == "wide" || k == "youtube" || k == "1920x1080" || k == "2560x1440"
+        || k == "3840x2160" || k == "1280x720")
     { out = y2k::video_export::VideoExportFormat::landscape16x9; return true; }
-    if (k == "9x16" || k == "9:16" || k == "portrait" || k == "portrait9x16" || k == "vertical" || k == "shorts" || k == "reels")
+    if (k == "9x16" || k == "9:16" || k == "portrait" || k == "portrait9x16" || k == "vertical"
+        || k == "shorts" || k == "short" || k == "reels" || k == "reel" || k == "tiktok" || k == "douyin"
+        || k == "1080x1920" || k == "1440x2560" || k == "2160x3840" || k == "720x1280")
     { out = y2k::video_export::VideoExportFormat::portrait9x16; return true; }
-    if (k == "1x1" || k == "1:1" || k == "square" || k == "square1x1")
+    if (k == "1x1" || k == "1:1" || k == "square" || k == "square1x1" || k == "instagram" || k == "ig"
+        || k == "1080x1080" || k == "1440x1440" || k == "2160x2160")
     { out = y2k::video_export::VideoExportFormat::square1x1; return true; }
     return false;
 }
@@ -300,15 +305,26 @@ juce::String formatToSlug (y2k::video_export::VideoExportFormat fmt)
     }
 }
 
-bool parseResolution (const juce::String& raw, y2k::video_export::VideoExportResolution& out)
+bool parseResolution (const juce::String& raw, y2k::video_export::VideoExportResolution& out,
+                      juce::StringArray* warnings = nullptr)
 {
     const auto k = normalizeKey (raw);
-    if (k == "1080p" || k == "1080" || k == "fhd" || k == "p1080")
+    if (k == "1080p" || k == "1080" || k == "fhd" || k == "fullhd" || k == "hd" || k == "p1080"
+        || k == "1920x1080" || k == "1080x1920" || k == "1080x1080")
     { out = y2k::video_export::VideoExportResolution::p1080; return true; }
-    if (k == "2k" || k == "1440p" || k == "1440" || k == "qhd" || k == "p2k")
+    if (k == "2k" || k == "1440p" || k == "1440" || k == "qhd" || k == "p2k"
+        || k == "2560x1440" || k == "1440x2560" || k == "1440x1440")
     { out = y2k::video_export::VideoExportResolution::p2k; return true; }
-    if (k == "4k" || k == "2160p" || k == "2160" || k == "uhd" || k == "p4k")
+    if (k == "4k" || k == "2160p" || k == "2160" || k == "uhd" || k == "p4k"
+        || k == "3840x2160" || k == "2160x3840" || k == "2160x2160")
     { out = y2k::video_export::VideoExportResolution::p4k; return true; }
+    if (k == "720p" || k == "720" || k == "1280x720" || k == "720x1280" || k == "480p" || k == "sd")
+    {
+        out = y2k::video_export::VideoExportResolution::p1080;
+        if (warnings != nullptr)
+            warnings->add ("Resolution '" + raw + "' upgraded to minimum supported '1080p' (use --quality web for compact file size).");
+        return true;
+    }
     return false;
 }
 
@@ -347,10 +363,174 @@ juce::String backdropToSlug (PinkXP::BackdropMode mode)
 bool parseBackgroundFit (const juce::String& raw, y2k::video_export::BackgroundFit& out)
 {
     const auto k = normalizeKey (raw);
-    if (k == "cover" || k == "fill" || k == "crop") { out = y2k::video_export::BackgroundFit::cover;   return true; }
-    if (k == "contain" || k == "fit" || k == "letterbox") { out = y2k::video_export::BackgroundFit::contain; return true; }
-    if (k == "stretch") { out = y2k::video_export::BackgroundFit::stretch; return true; }
+    if (k == "auto" || k == "smart" || k == "default")          { out = y2k::video_export::BackgroundFit::autoFit; return true; }
+    if (k == "cover" || k == "fill" || k == "crop")             { out = y2k::video_export::BackgroundFit::cover;   return true; }
+    if (k == "contain" || k == "fit" || k == "letterbox" || k == "pillarbox")
+                                                                { out = y2k::video_export::BackgroundFit::contain; return true; }
+    if (k == "stretch")                                         { out = y2k::video_export::BackgroundFit::stretch; return true; }
     return false;
+}
+
+juce::String backgroundFitToSlug (y2k::video_export::BackgroundFit fit)
+{
+    switch (fit)
+    {
+        case y2k::video_export::BackgroundFit::cover:   return "cover";
+        case y2k::video_export::BackgroundFit::contain: return "contain";
+        case y2k::video_export::BackgroundFit::stretch: return "stretch";
+        case y2k::video_export::BackgroundFit::autoFit:
+        default:                                        return "auto";
+    }
+}
+
+int sanitizeCliFps (int rawFps, juce::StringArray* warnings = nullptr)
+{
+    if (rawFps == 30 || rawFps == 60 || rawFps == 120)
+        return rawFps;
+    const int snapped = (rawFps <= 45) ? 30 : ((rawFps <= 90) ? 60 : 120);
+    if (warnings != nullptr)
+        warnings->add ("FPS " + juce::String (rawFps) + " snapped to nearest supported rate " + juce::String (snapped) + " (supported: 30, 60, 120).");
+    return snapped;
+}
+
+ModuleType parseModuleTypeWithAliases (const juce::String& raw, bool& outOk)
+{
+    bool directOk = false;
+    const auto direct = stringToModuleType (raw.trim(), &directOk);
+    if (directOk)
+    {
+        outOk = true;
+        return direct;
+    }
+
+    const auto k = normalizeKey (raw);
+    outOk = true;
+    if (k == "spectrum" || k == "fft" || k == "eq" || k == "bars" || k == "analyzer" || k == "analyser" || k == "frequency")
+        return ModuleType::spectrum;
+    if (k == "oscilloscope" || k == "osc" || k == "scope" || k == "lissajous")
+        return ModuleType::oscilloscope;
+    if (k == "waveform" || k == "wave" || k == "waveformhistory" || k == "wavehistory")
+        return ModuleType::waveform;
+    if (k == "wovenscope" || k == "woven" || k == "ribbon" || k == "silk" || k == "loom")
+        return ModuleType::wovenScope;
+    if (k == "visualstage" || k == "polar" || k == "polarradar" || k == "radar" || k == "stage"
+        || k == "polarstage" || k == "vortex" || k == "kaleidoscope")
+        return ModuleType::visualStage;
+    if (k == "spectrogram" || k == "spec" || k == "sonogram" || k == "waterfall")
+        return ModuleType::spectrogram;
+    if (k == "spectrogram3d" || k == "3dspectrogram" || k == "spec3d" || k == "3dspec" || k == "terrain")
+        return ModuleType::spectrogram3d;
+    if (k == "stereofield" || k == "vectorscope" || k == "goniometer" || k == "stereo" || k == "stereoscope")
+        return ModuleType::stereoField;
+    if (k == "stereomap" || k == "panmap" || k == "pan")
+        return ModuleType::stereoMap;
+    if (k == "loudness" || k == "lufs" || k == "loudnessmeter" || k == "dbmeter")
+        return ModuleType::loudness;
+    if (k == "vumeter" || k == "vu" || k == "vumeters" || k == "levelmeter" || k == "meter")
+        return ModuleType::vuMeter;
+    if (k == "phase" || k == "correlation" || k == "phasecorrelation")
+        return ModuleType::phase;
+    if (k == "dynamics" || k == "crest" || k == "compressor")
+        return ModuleType::dynamics;
+    if (k == "tempokey" || k == "bpm" || k == "tempo" || k == "key" || k == "bpmkey")
+        return ModuleType::tempoKey;
+    if (k == "harmonicroll" || k == "transcriber" || k == "piano" || k == "pianoroll" || k == "notes" || k == "harmonic")
+        return ModuleType::harmonicRoll;
+    if (k == "liquidchrome" || k == "chrome" || k == "liquid" || k == "metalblob" || k == "blob")
+        return ModuleType::liquidChrome;
+    if (k == "stereospeakers" || k == "speakers" || k == "speaker" || k == "boombox" || k == "woofer")
+        return ModuleType::stereoSpeakers;
+    if (k == "trackcard" || k == "card" || k == "titlecard" || k == "nowplaying" || k == "songcard" || k == "trackinfo")
+        return ModuleType::trackCard;
+    if (k == "milkdrop" || k == "shader")
+        return ModuleType::milkdrop;
+    if (k == "virtupet" || k == "pet" || k == "tamagotchi")
+        return ModuleType::virtuPet;
+    if (k == "recorder" || k == "record")
+        return ModuleType::recorder;
+    if (k == "systemmonitor" || k == "sysmon" || k == "cpu")
+        return ModuleType::systemMonitor;
+    if (k == "utility" || k == "tools")
+        return ModuleType::utility;
+
+    outOk = false;
+    return ModuleType::spectrum;
+}
+
+juce::String stripUtf8Bom (const juce::String& text)
+{
+    if (text.isNotEmpty() && text[0] == (juce::juce_wchar) 0xFEFF)
+        return text.substring (1);
+    return text;
+}
+
+juce::String readStdinUtf8()
+{
+    juce::MemoryBlock mb;
+    char buf[4096];
+    for (;;)
+    {
+        const size_t n = std::fread (buf, 1, sizeof (buf), stdin);
+        if (n > 0)
+            mb.append (buf, n);
+        if (n < sizeof (buf))
+            break;
+    }
+    return stripUtf8Bom (juce::String::fromUTF8 (static_cast<const char*> (mb.getData()), (int) mb.getSize()));
+}
+
+void parseArtistTitleFromFilename (const juce::File& mediaFile,
+                                   juce::String& outArtist,
+                                   juce::String& outTitle)
+{
+    auto stem = mediaFile.getFileNameWithoutExtension().trim();
+    if (stem.isEmpty())
+    {
+        outArtist = "Y2K METER";
+        outTitle  = "UNTITLED";
+        return;
+    }
+
+    // Strip common music-video noise tags from YouTube/Bilibili filenames
+    static const char* kNoiseTags[] = {
+        "(Official Music Video)", "[Official Music Video]",
+        "(Official Video)",       "[Official Video]",
+        "(Official Audio)",       "[Official Audio]",
+        "(Official MV)",          "[Official MV]",
+        "(Official Visualizer)",  "[Official Visualizer]",
+        "(Official Lyric Video)", "[Official Lyric Video]",
+        "(Music Video)",          "[Music Video]",
+        "(Lyric Video)",          "[Lyric Video]",
+        "(Visualizer)",           "[Visualizer]",
+        "(MV)",                   "[MV]",
+        "(4K)",                   "[4K]",
+        "(4K Remaster)",          "[4K Remaster]",
+        "(HD)",                   "[HD]",
+        "(Audio)",                "[Audio]"
+    };
+    for (const char* tag : kNoiseTags)
+        stem = stem.replace (tag, "", true);
+
+    stem = stem.replace ("_", " ").trim();
+    while (stem.contains ("  "))
+        stem = stem.replace ("  ", " ");
+
+    // Split "Artist - Title" (or em/en-dash variants)
+    int sepIdx = stem.indexOf (" - ");
+    int sepLen = 3;
+    if (sepIdx < 0) { sepIdx = stem.indexOf (juce::String::fromUTF8 (" \xE2\x80\x94 ")); sepLen = 3; } // —
+    if (sepIdx < 0) { sepIdx = stem.indexOf (juce::String::fromUTF8 (" \xE2\x80\x93 ")); sepLen = 3; } // –
+
+    if (sepIdx > 0 && sepIdx + sepLen < stem.length())
+    {
+        outArtist = stem.substring (0, sepIdx).trim().substring (0, 48);
+        outTitle  = stem.substring (sepIdx + sepLen).trim().substring (0, 64);
+    }
+    else
+    {
+        outArtist = "Y2K METER";
+        outTitle  = stem.substring (0, 64);
+    }
 }
 
 // ============================================================================
@@ -400,7 +580,18 @@ std::unique_ptr<ModulePanel> createIntrospectionModule (Y2KmeterAudioProcessor& 
         case ModuleType::waveform:       p = std::make_unique<WaveformModule> (hub); break;
         case ModuleType::wovenScope:     p = std::make_unique<WovenScopeModule> (hub); break;
         case ModuleType::harmonicRoll:   p = std::make_unique<HarmonicRollModule> (hub); break;
-        case ModuleType::visualStage:    p = std::make_unique<VisualStageModule> (hub); break;
+        case ModuleType::visualStage:
+        {
+            p = std::make_unique<VisualStageModule> (hub);
+            // Reset desktop random-curated spawn so headless CLI schema/preview/render are 100% deterministic
+            p->setFullParamValue ("polar_mode",      0.0); // Orbital Ring
+            p->setFullParamValue ("polar_wireShape", 0.0); // Icosahedron
+            p->setFullParamValue ("polar_mirror",    0.0); // Mirrored
+            p->setFullParamValue ("polar_folds",     1.0); // Mid folds
+            p->setFullParamValue ("polar_bars",      2.0); // 64 spokes
+            p->setFullParamValue ("polar_color",     1.0); // Dual Accent
+            break;
+        }
         case ModuleType::liquidChrome:   p = std::make_unique<LiquidChromeModule> (hub); break;
         case ModuleType::stereoSpeakers: p = std::make_unique<StereoSpeakersModule> (hub); break;
         case ModuleType::vuMeter:        p = std::make_unique<VuMeterModule> (hub); break;
@@ -427,8 +618,146 @@ std::unique_ptr<ModulePanel> createIntrospectionModule (Y2KmeterAudioProcessor& 
 }
 
 // ============================================================================
-// 4. Curated Built-In CLI Layout Presets (Standalone + Video-Overlay HUDs)
+// 4. Curated Visual Looks (--look) & Layout Presets (--preset)
+//    Engineered so even weaker / older / text-only LLMs produce cohesive,
+//    underground Y2K aesthetics in a single flag with zero custom JSON.
 // ============================================================================
+struct CliLookDef
+{
+    const char* slug;
+    const char* title;
+    const char* skinSlug;
+    int         skinVariant;
+    const char* themeSlug;      // Empty = skin's signature matching palette
+    const char* colorMap;       // Cohesive meter colorMap applied across all modules
+    float       recommendedDim; // Default background_dim when compositing over MV video
+    const char* moods;          // Comma-separated genres / moods for LLM routing
+    const char* description;
+};
+
+const std::vector<CliLookDef>& getCliLooks()
+{
+    static const std::vector<CliLookDef> kLooks = {
+        {
+            "cyber_pink", "Cyber Pink (Neon HUD)",
+            "neon", 0, "black_pink", "Dual Accent", 0.20f,
+            "kpop, dance, hyperpop, cyberpunk, electro, pop, neon",
+            "High-contrast neon pink & electric cyan HUD on pitch black — flagship look for K-Pop, hyperpop & cyber MVs."
+        },
+        {
+            "acid_chrome", "Acid Chrome (Millennium Metal)",
+            "chrome", 1, "cyber_lilac", "Dual Accent", 0.22f,
+            "trap, rage, y2k, hiphop, metallic, futuristic, lilac",
+            "Brushed Y2K mercury liquid metal with cyber lilac accents — ideal for trap, rage, hip-hop & Y2K streetwear."
+        },
+        {
+            "midnight_vcd", "Midnight VCD (Late-Night Retro)",
+            "midnight_vcd", 0, "", "Dual Accent", 0.20f,
+            "rnb, citypop, night, synthwave, cantopop, moody",
+            "Late-night 2000s VCD player deck with signature nocturnal neon tones — ideal for R&B, city pop & synthwave."
+        },
+        {
+            "redline_rave", "Redline Rave (Crimson Thermal)",
+            "redline", 0, "crimson_noir", "Inferno", 0.22f,
+            "phonk, drill, techno, metal, rock, rave, hard, red",
+            "Aggressive crimson tactical HUD with Inferno thermal meters — built for phonk, drill, techno & metal."
+        },
+        {
+            "crt_hacker", "CRT Hacker (Phosphor Terminal)",
+            "crt", 0, "jungle", "Phosphor", 0.25f,
+            "breakcore, glitch, idm, hacker, matrix, experimental, green",
+            "Scanline CRT phosphor terminal glow — built for breakcore, glitch, IDM & underground hacker visuals."
+        },
+        {
+            "ice_y2k", "Ice Y2K (Silver Aqua Frost)",
+            "chrome", 0, "aqua_pearl", "Ice", 0.22f,
+            "ambient, dreampop, chill, ballad, ice, winter, ethereal",
+            "Frosty ice-silver millennium chrome with aqua meters — serene, clean look for ambient, dream pop & ballads."
+        },
+        {
+            "dolphin_dream", "Dolphin Dream (Frutiger Aero)",
+            "dolphin_deck", 0, "", "Plasma", 0.22f,
+            "vaporwave, futurefunk, aero, dreamy, ocean, anime",
+            "Glossy Frutiger Aero translucent deck with Plasma gradients — built for vaporwave, future funk & dreamy pop."
+        },
+        {
+            "basement_rave", "Basement Rave (Underground Club)",
+            "basement_rave", 0, "", "Heat", 0.22f,
+            "club, dnb, ukg, bass, house, warehouse, underground",
+            "Gritty underground club-flyer chrome with Heat meters — built for DnB, UKG, dubstep & warehouse bass."
+        },
+        {
+            "purikura_pop", "Purikura Pop (Tokyo Sticker Booth)",
+            "purikura", 0, "", "Dual Accent", 0.24f,
+            "jpop, kawaii, cute, idol, sweet, colorful",
+            "Playful 2000s Tokyo photo-booth pastel-pop frame — built for J-Pop, kawaii future bass & cute electro."
+        },
+        {
+            "minidv_indie", "Mini-DV Indie (Camcorder Viewfinder)",
+            "mini_dv", 0, "", "Theme", 0.18f,
+            "indie, lofi, acoustic, vlog, skate, film, dv",
+            "Raw Mini-DV camcorder viewfinder HUD with light dimming — built for indie, lo-fi, acoustic & live footage."
+        },
+        {
+            "pixel_classic_pink", "Pixel Classic Pink (OG Y2Kmeter)",
+            "pixel_classic", 0, "black_pink", "Dual Accent", 0.22f,
+            "pixel, chiptune, 8bit, classic, retro, game",
+            "Signature hard-edge pixel classic skin in iconic Black Pink — built for chiptune, 8-bit & classic Y2K vibes."
+        },
+        {
+            "studio_noir", "Studio Noir (Clean Monochrome)",
+            "modern", 0, "void_grey", "Ice", 0.22f,
+            "minimal, studio, dark, monochrome, podcast, mastering",
+            "Minimalist dark telemetry with crisp Ice highlights — built for mastering showcases, minimal techno & podcasts."
+        }
+    };
+    return kLooks;
+}
+
+const CliLookDef* findCliLook (const juce::String& raw)
+{
+    const auto k = normalizeKey (raw);
+    if (k.isEmpty())
+        return nullptr;
+
+    for (const auto& l : getCliLooks())
+        if (normalizeKey (l.slug) == k || normalizeKey (l.title) == k)
+            return &l;
+
+    // Forgiving genre / mood / vibe aliases for older LLMs
+    const char* mapped = nullptr;
+    if (k == "cyber" || k == "cyberpunk" || k == "kpop" || k == "pink" || k == "neon" || k == "hyperpop" || k == "cool")
+        mapped = "cyber_pink";
+    else if (k == "y2k" || k == "chrome" || k == "metal" || k == "trap" || k == "hiphop" || k == "lilac" || k == "acid")
+        mapped = "acid_chrome";
+    else if (k == "vcd" || k == "rnb" || k == "citypop" || k == "night" || k == "midnight" || k == "synthwave")
+        mapped = "midnight_vcd";
+    else if (k == "red" || k == "rave" || k == "phonk" || k == "drill" || k == "techno" || k == "hard" || k == "rock" || k == "redline")
+        mapped = "redline_rave";
+    else if (k == "crt" || k == "hacker" || k == "matrix" || k == "glitch" || k == "green" || k == "breakcore" || k == "terminal")
+        mapped = "crt_hacker";
+    else if (k == "ice" || k == "chill" || k == "ambient" || k == "ballad" || k == "blue" || k == "aqua" || k == "winter")
+        mapped = "ice_y2k";
+    else if (k == "vaporwave" || k == "aero" || k == "dolphin" || k == "dream" || k == "dreamy" || k == "ocean")
+        mapped = "dolphin_dream";
+    else if (k == "club" || k == "bass" || k == "dnb" || k == "ukg" || k == "underground" || k == "basement")
+        mapped = "basement_rave";
+    else if (k == "cute" || k == "kawaii" || k == "jpop" || k == "sweet" || k == "anime" || k == "purikura")
+        mapped = "purikura_pop";
+    else if (k == "lofi" || k == "indie" || k == "dv" || k == "minidv" || k == "camcorder" || k == "film" || k == "vlog" || k == "retro")
+        mapped = "minidv_indie";
+    else if (k == "pixel" || k == "8bit" || k == "chiptune" || k == "classic")
+        mapped = "pixel_classic_pink";
+    else if (k == "minimal" || k == "studio" || k == "dark" || k == "noir" || k == "mono" || k == "clean")
+        mapped = "studio_noir";
+
+    if (mapped != nullptr)
+        for (const auto& l : getCliLooks())
+            if (std::strcmp (l.slug, mapped) == 0)
+                return &l;
+    return nullptr;
+}
+
 struct PresetTileItem
 {
     const char* type;
@@ -442,9 +771,11 @@ struct CliPresetDef
     const char* slug;
     const char* title;
     const char* recommendedFormat;
+    const char* recommendedLook;
     const char* recommendedSkin;
     const char* recommendedTheme;
     bool        designedForVideoOverlay;
+    bool        defaultPureMeter;
     const char* description;
     std::vector<PresetTileItem> items;
 };
@@ -453,122 +784,227 @@ const std::vector<CliPresetDef>& getCliPresets()
 {
     static const std::vector<CliPresetDef> kPresets = {
         {
-            "mv_hud_overlay",
-            "MV HUD Overlay (Open Center)",
-            "16x9", "neon", "black_pink", true,
-            "Open-center HUD designed to float over a music video background: top Track Card & BPM/Key, bottom Polar Radar + wide Spectrum + Lissajous Scope.",
+            "mv_cyber_cinema",
+            "MV Cyber Cinema Frame (Flagship 10-Module HUD)",
+            "16x9", "cyber_pink", "neon", "black_pink", true, false,
+            "Flagship open-center 10-module cinema HUD leaving 66%x77% central window wide open for MV footage, with Liquid Chrome, 3D Cyber Grid, Polar Ring, 4D Hypercube, Speakers, Mirrored Spectrum & Cyber Loom framing the edges.",
             {
-                { "track_card",   0.015f, 0.020f, 0.340f, 0.145f, false, { { "style", "Compact Bar" }, { "coverStyle", "Y2K CD-ROM" } } },
-                { "tempo_key",    0.815f, 0.020f, 0.170f, 0.145f, false, {} },
-                { "visual_stage", 0.015f, 0.680f, 0.200f, 0.300f, true,  { { "polar_mode", "Orbital Ring" } } },
-                { "spectrum",     0.225f, 0.740f, 0.550f, 0.240f, true,  {} },
-                { "oscilloscope", 0.785f, 0.680f, 0.200f, 0.300f, false, { { "displayMode", "Lissajous" }, { "bandColour", true } } }
+                { "track_card",      0.010f, 0.015f, 0.155f, 0.135f, false, { { "style", "Compact Bar" }, { "coverStyle", "Y2K CD-ROM" } } },
+                { "liquid_chrome",   0.010f, 0.160f, 0.155f, 0.295f, false, { { "lcShape", "Original liquid" }, { "lcMaterial", "Iridescent film" } } },
+                { "visual_stage",    0.010f, 0.465f, 0.155f, 0.295f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "stereo_speakers", 0.010f, 0.770f, 0.155f, 0.215f, false, { { "speakerModel", "Boombox" }, { "speakerMeters", true } } },
+                { "vu_meter",        0.835f, 0.015f, 0.155f, 0.135f, false, { { "meterType", "Bar" }, { "barDialStyle", "LED ladder" }, { "barFinish", "Glow" } } },
+                { "spectrogram3d",   0.835f, 0.160f, 0.155f, 0.295f, false, { { "renderStyle", "Cyber Grid" }, { "cameraPreset", "Auto Orbit" } } },
+                { "visual_stage",    0.835f, 0.465f, 0.155f, 0.295f, false, { { "polar_mode", "Wireframe 3D" }, { "polar_wireShape", "4D Hypercube" } } },
+                { "oscilloscope",    0.835f, 0.770f, 0.155f, 0.215f, false, { { "displayMode", "Waveform" }, { "waveSyncMode", "Pitch" } } },
+                { "spectrum",        0.175f, 0.770f, 0.320f, 0.215f, false, { { "fillStyle", "Mirrored" } } },
+                { "woven_scope",     0.505f, 0.770f, 0.320f, 0.215f, false, { { "stylePreset", "Cyber Loom" }, { "seamStyle", "Crisp" } } }
+            }
+        },
+        {
+            "mv_hud_overlay",
+            "MV HUD Overlay (Light 5-Module Open Center)",
+            "16x9", "acid_chrome", "chrome", "cyber_lilac", true, false,
+            "Balanced 5-module open-center HUD over MV video: top Track Card & LED VU ladder, bottom Polar Radar + Mirrored Spectrum + Lissajous Scope.",
+            {
+                { "track_card",   0.015f, 0.020f, 0.320f, 0.135f, false, { { "style", "Compact Bar" }, { "coverStyle", "Y2K CD-ROM" } } },
+                { "vu_meter",     0.815f, 0.020f, 0.170f, 0.135f, false, { { "meterType", "Bar" }, { "barDialStyle", "LED ladder" }, { "barFinish", "Glow" } } },
+                { "visual_stage", 0.015f, 0.690f, 0.200f, 0.290f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "spectrum",     0.225f, 0.745f, 0.550f, 0.235f, false, { { "fillStyle", "Mirrored" } } },
+                { "oscilloscope", 0.785f, 0.690f, 0.200f, 0.290f, false, { { "displayMode", "Lissajous" } } }
             }
         },
         {
             "mv_cinema_frame",
-            "MV Cyber Frame (Edge Telemetry)",
-            "16x9", "chrome", "cyber_lilac", true,
-            "Symmetrical edge telemetry frame leaving the central 16:9 stage completely clear for MV footage.",
+            "MV Edge Telemetry Frame (7-Module Symmetrical)",
+            "16x9", "acid_chrome", "chrome", "cyber_lilac", true, false,
+            "Symmetrical edge telemetry frame leaving the central 16:9 stage clear for MV footage.",
             {
                 { "track_card",   0.015f, 0.020f, 0.310f, 0.140f, false, { { "style", "Studio Plate" }, { "coverStyle", "Spinning Vinyl" } } },
                 { "loudness",     0.735f, 0.020f, 0.250f, 0.140f, false, {} },
                 { "stereo_field", 0.015f, 0.280f, 0.155f, 0.360f, false, {} },
-                { "vu_meter",     0.830f, 0.280f, 0.155f, 0.360f, false, {} },
-                { "woven_scope",  0.015f, 0.740f, 0.355f, 0.240f, true,  {} },
-                { "spectrum",     0.380f, 0.740f, 0.425f, 0.240f, true,  {} },
-                { "visual_stage", 0.815f, 0.700f, 0.170f, 0.280f, true,  { { "polar_mode", "Prism Kaleido" } } }
+                { "vu_meter",     0.830f, 0.280f, 0.155f, 0.360f, false, { { "meterType", "Bar" }, { "barDialStyle", "LED ladder" }, { "barFinish", "Glow" } } },
+                { "woven_scope",  0.015f, 0.740f, 0.355f, 0.240f, false, { { "stylePreset", "Cyber Loom" } } },
+                { "spectrum",     0.380f, 0.740f, 0.425f, 0.240f, false, { { "fillStyle", "Mirrored" } } },
+                { "visual_stage", 0.815f, 0.700f, 0.170f, 0.280f, false, { { "polar_mode", "Prism Kaleido" } } }
             }
         },
         {
             "mv_bottom_dock",
-            "MV Bottom Dock (Minimal)",
-            "16x9", "glass", "black_pink", true,
-            "Clean lower-third visualizer dock + corner Track Card keeping 75% of the MV video unobstructed.",
+            "MV Bottom Dock (Minimal Lower-Third)",
+            "16x9", "midnight_vcd", "midnight_vcd", "", true, false,
+            "Clean lower-third visualizer dock + corner Track Card keeping ~78% of the MV video unobstructed.",
             {
-                { "track_card",   0.020f, 0.025f, 0.300f, 0.135f, false, { { "style", "Compact Bar" } } },
-                { "oscilloscope", 0.020f, 0.765f, 0.220f, 0.210f, false, { { "displayMode", "Lissajous" }, { "bandColour", true } } },
-                { "spectrum",     0.250f, 0.765f, 0.500f, 0.210f, true,  {} },
-                { "waveform",     0.760f, 0.765f, 0.220f, 0.210f, false, { { "colorSource", "Pitch" }, { "symmetric", "Symmetric" } } }
+                { "track_card",   0.020f, 0.025f, 0.290f, 0.130f, false, { { "style", "Compact Bar" }, { "coverStyle", "Y2K CD-ROM" } } },
+                { "oscilloscope", 0.020f, 0.770f, 0.215f, 0.205f, false, { { "displayMode", "Lissajous" } } },
+                { "spectrum",     0.245f, 0.770f, 0.510f, 0.205f, false, { { "fillStyle", "Mirrored" } } },
+                { "waveform",     0.765f, 0.770f, 0.215f, 0.205f, false, { { "colorSource", "Pitch" }, { "symmetric", "Symmetric" } } }
+            }
+        },
+        {
+            "mv_floating_pure",
+            "MV Floating Pure (Frameless Borderless Glow)",
+            "16x9", "cyber_pink", "neon", "black_pink", true, true,
+            "Zero-chrome borderless floating meters (pure_meter enabled) over clean cinematic MV footage.",
+            {
+                { "track_card",   0.020f, 0.025f, 0.280f, 0.125f, false, { { "style", "Compact Bar" }, { "coverStyle", "Y2K CD-ROM" } } },
+                { "visual_stage", 0.020f, 0.720f, 0.175f, 0.255f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "spectrum",     0.205f, 0.765f, 0.430f, 0.210f, false, { { "fillStyle", "Mirrored" } } },
+                { "woven_scope",  0.645f, 0.765f, 0.335f, 0.210f, false, { { "stylePreset", "Silk Ribbon" }, { "seamStyle", "Smooth" } } }
             }
         },
         {
             "mv_vertical_hud",
             "MV Vertical 9:16 HUD (Shorts/Reels/Douyin)",
-            "9x16", "neon", "black_pink", true,
-            "Vertical 9:16 frame with open center window (27%-72%) for video footage, framed by Track Card, Polar Radar, Spectrum & Waveform.",
+            "9x16", "cyber_pink", "neon", "black_pink", true, false,
+            "Vertical 9:16 frame with wide open center window (25%-73%) for video footage, framed by Track Card, Polar Radar, Cyber Loom & Mirrored Spectrum.",
             {
-                { "track_card",   0.030f, 0.025f, 0.620f, 0.110f, false, { { "style", "Compact Bar" } } },
-                { "visual_stage", 0.670f, 0.025f, 0.300f, 0.185f, true,  { { "polar_mode", "Orbital Ring" } } },
-                { "woven_scope",  0.030f, 0.145f, 0.620f, 0.095f, true,  {} },
-                { "spectrum",     0.030f, 0.735f, 0.940f, 0.125f, true,  {} },
-                { "oscilloscope", 0.030f, 0.870f, 0.460f, 0.105f, false, { { "displayMode", "Lissajous" }, { "bandColour", true } } },
+                { "track_card",   0.030f, 0.025f, 0.620f, 0.105f, false, { { "style", "Compact Bar" }, { "coverStyle", "Y2K CD-ROM" } } },
+                { "visual_stage", 0.670f, 0.025f, 0.300f, 0.185f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "woven_scope",  0.030f, 0.140f, 0.620f, 0.095f, false, { { "stylePreset", "Cyber Loom" } } },
+                { "spectrum",     0.030f, 0.740f, 0.940f, 0.120f, false, { { "fillStyle", "Mirrored" } } },
+                { "oscilloscope", 0.030f, 0.870f, 0.460f, 0.105f, false, { { "displayMode", "Lissajous" } } },
                 { "waveform",     0.510f, 0.870f, 0.460f, 0.105f, false, { { "colorSource", "Pitch" }, { "symmetric", "Symmetric" } } }
+            }
+        },
+        {
+            "mv_square_frame",
+            "MV Square 1:1 Frame (Instagram/NetEase)",
+            "1x1", "midnight_vcd", "midnight_vcd", "", true, false,
+            "Square 1:1 video-overlay HUD leaving the central stage unobstructed for square MV loops.",
+            {
+                { "track_card",   0.025f, 0.025f, 0.640f, 0.130f, false, { { "style", "Compact Bar" }, { "coverStyle", "Spinning Vinyl" } } },
+                { "vu_meter",     0.680f, 0.025f, 0.295f, 0.130f, false, { { "meterType", "Bar" }, { "barDialStyle", "LED ladder" }, { "barFinish", "Glow" } } },
+                { "visual_stage", 0.025f, 0.765f, 0.220f, 0.210f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "spectrum",     0.260f, 0.765f, 0.480f, 0.210f, false, { { "fillStyle", "Mirrored" } } },
+                { "oscilloscope", 0.755f, 0.765f, 0.220f, 0.210f, false, { { "displayMode", "Lissajous" } } }
             }
         },
         {
             "studio_showcase",
             "Y2K Studio Showcase (16:9 Full Canvas)",
-            "16x9", "pixel_classic", "black_pink", false,
-            "Full-canvas 16:9 Y2K visual dashboard (no background video needed): Track Card, Polar Radar, Spectrum, Woven Scope, Oscilloscope & Spectrogram.",
+            "16x9", "pixel_classic_pink", "pixel_classic", "black_pink", false, false,
+            "Full-canvas 16:9 Y2K visual desk (no background video needed): Track Card, Liquid Chrome, Mirrored Spectrum, Polar Radar, Cyber Loom, Oscilloscope & 3D Cyber Grid.",
             {
-                { "track_card",   0.015f, 0.020f, 0.320f, 0.240f, false, { { "style", "Studio Plate" }, { "coverStyle", "Y2K CD-ROM" } } },
-                { "spectrum",     0.345f, 0.020f, 0.435f, 0.460f, true,  {} },
-                { "visual_stage", 0.790f, 0.020f, 0.195f, 0.460f, true,  { { "polar_mode", "Orbital Ring" } } },
-                { "loudness",     0.015f, 0.275f, 0.320f, 0.205f, false, {} },
-                { "woven_scope",  0.015f, 0.495f, 0.470f, 0.485f, true,  {} },
-                { "oscilloscope", 0.495f, 0.495f, 0.245f, 0.485f, false, { { "displayMode", "Lissajous" }, { "bandColour", true } } },
-                { "spectrogram",  0.750f, 0.495f, 0.235f, 0.485f, false, {} }
+                { "track_card",    0.015f, 0.020f, 0.305f, 0.220f, false, { { "style", "Studio Plate" }, { "coverStyle", "Y2K CD-ROM" } } },
+                { "liquid_chrome", 0.015f, 0.255f, 0.305f, 0.235f, false, { { "lcShape", "Original liquid" }, { "lcMaterial", "Iridescent film" } } },
+                { "spectrum",      0.330f, 0.020f, 0.440f, 0.470f, false, { { "fillStyle", "Mirrored" } } },
+                { "visual_stage",  0.780f, 0.020f, 0.205f, 0.470f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "woven_scope",   0.015f, 0.505f, 0.450f, 0.475f, false, { { "stylePreset", "Cyber Loom" } } },
+                { "oscilloscope",  0.475f, 0.505f, 0.245f, 0.475f, false, { { "displayMode", "Lissajous" } } },
+                { "spectrogram3d", 0.730f, 0.505f, 0.255f, 0.475f, false, { { "renderStyle", "Cyber Grid" }, { "cameraPreset", "Auto Orbit" } } }
+            }
+        },
+        {
+            "rave_stage",
+            "Rave Vortex Stage (16:9 Full Canvas)",
+            "16x9", "redline_rave", "redline", "crimson_noir", false, false,
+            "High-energy full-canvas rave centerpiece: giant Vortex Tunnel flanked by Star-Ring Liquid Chrome & Subwoofers, anchored by wide Mirrored Spectrum & Thermal Braid.",
+            {
+                { "track_card",      0.015f, 0.020f, 0.245f, 0.220f, false, { { "style", "Poster Hero" }, { "coverStyle", "Spinning Vinyl" } } },
+                { "liquid_chrome",   0.015f, 0.255f, 0.245f, 0.445f, false, { { "lcShape", "Star ring" }, { "lcMaterial", "Iridescent alloy" } } },
+                { "visual_stage",    0.270f, 0.020f, 0.460f, 0.680f, false, { { "polar_mode", "Vortex Tunnel" } } },
+                { "vu_meter",        0.740f, 0.020f, 0.245f, 0.220f, false, { { "meterType", "Bar" }, { "barDialStyle", "LED ladder" }, { "barFinish", "Glow" } } },
+                { "stereo_speakers", 0.740f, 0.255f, 0.245f, 0.445f, false, { { "speakerModel", "Car subwoofers" }, { "speakerMeters", true } } },
+                { "spectrum",        0.015f, 0.715f, 0.615f, 0.265f, false, { { "fillStyle", "Mirrored" } } },
+                { "woven_scope",     0.640f, 0.715f, 0.345f, 0.265f, false, { { "stylePreset", "Thermal Braid" } } }
+            }
+        },
+        {
+            "retro_console",
+            "Retro Telemetry Console (16:9 Full Canvas)",
+            "16x9", "crt_hacker", "crt", "jungle", false, false,
+            "Dense multi-analyzer hardware wall: Cassette Track Card, LED Loudness, Spectrogram, 3D Joy Ridges, LED Spectrum, Pitch Scope, Stereo Field & Block VU.",
+            {
+                { "track_card",    0.015f, 0.020f, 0.280f, 0.200f, false, { { "style", "Cassette Tape" }, { "coverStyle", "CRT Monitor" } } },
+                { "loudness",      0.015f, 0.235f, 0.280f, 0.255f, false, { { "style", "LED bars" } } },
+                { "spectrogram",   0.305f, 0.020f, 0.380f, 0.470f, false, {} },
+                { "spectrogram3d", 0.695f, 0.020f, 0.290f, 0.470f, false, { { "renderStyle", "Joy Ridges" }, { "cameraPreset", "Front Stage" } } },
+                { "spectrum",      0.015f, 0.505f, 0.440f, 0.475f, false, { { "fillStyle", "LED" } } },
+                { "oscilloscope",  0.465f, 0.505f, 0.210f, 0.475f, false, { { "displayMode", "Waveform" }, { "waveSyncMode", "Pitch" } } },
+                { "stereo_field",  0.685f, 0.505f, 0.165f, 0.475f, false, {} },
+                { "vu_meter",      0.860f, 0.505f, 0.125f, 0.475f, false, { { "meterType", "Bar" }, { "barDialStyle", "LED blocks" }, { "barFinish", "Notched" } } }
             }
         },
         {
             "cyber_vertical",
             "Cyber Beat MV (9:16 Full Canvas)",
-            "9x16", "neon", "cyber_lilac", false,
+            "9x16", "acid_chrome", "chrome", "cyber_lilac", false, false,
             "Full-bleed 9:16 vertical beat visualizer for YouTube Shorts / TikTok / Douyin.",
             {
                 { "track_card",    0.030f, 0.025f, 0.940f, 0.130f, false, { { "style", "Poster Hero" }, { "coverStyle", "Spinning Vinyl" } } },
-                { "visual_stage",  0.030f, 0.165f, 0.940f, 0.300f, true,  { { "polar_mode", "Vortex Tunnel" } } },
-                { "spectrum",      0.030f, 0.475f, 0.940f, 0.195f, true,  {} },
-                { "woven_scope",   0.030f, 0.680f, 0.940f, 0.145f, true,  {} },
-                { "oscilloscope",  0.030f, 0.835f, 0.460f, 0.140f, false, { { "displayMode", "Lissajous" }, { "bandColour", true } } },
+                { "visual_stage",  0.030f, 0.165f, 0.940f, 0.300f, false, { { "polar_mode", "Vortex Tunnel" } } },
+                { "spectrum",      0.030f, 0.475f, 0.940f, 0.195f, false, { { "fillStyle", "Mirrored" } } },
+                { "woven_scope",   0.030f, 0.680f, 0.940f, 0.145f, false, { { "stylePreset", "Cyber Loom" } } },
+                { "oscilloscope",  0.030f, 0.835f, 0.460f, 0.140f, false, { { "displayMode", "Lissajous" } } },
                 { "stereo_field",  0.510f, 0.835f, 0.460f, 0.140f, false, {} }
             }
         },
         {
             "square_album",
             "Square Album Visualizer (1:1)",
-            "1x1", "chrome", "starlight", false,
+            "1x1", "ice_y2k", "chrome", "aqua_pearl", false, false,
             "1:1 square album cover visualizer for Instagram / NetEase Cloud / Beatstars.",
             {
                 { "track_card",   0.030f, 0.030f, 0.940f, 0.200f, false, { { "style", "CD Jewel" }, { "coverStyle", "Y2K CD-ROM" } } },
-                { "visual_stage", 0.030f, 0.245f, 0.460f, 0.380f, true,  { { "polar_mode", "Orbital Ring" } } },
-                { "oscilloscope", 0.510f, 0.245f, 0.460f, 0.380f, false, { { "displayMode", "Lissajous" }, { "bandColour", true } } },
-                { "spectrum",     0.030f, 0.640f, 0.940f, 0.180f, true,  {} },
+                { "visual_stage", 0.030f, 0.245f, 0.460f, 0.380f, false, { { "polar_mode", "Orbital Ring" } } },
+                { "oscilloscope", 0.510f, 0.245f, 0.460f, 0.380f, false, { { "displayMode", "Lissajous" } } },
+                { "spectrum",     0.030f, 0.640f, 0.940f, 0.180f, false, { { "fillStyle", "Mirrored" } } },
                 { "waveform",     0.030f, 0.835f, 0.940f, 0.135f, false, { { "colorSource", "Pitch" }, { "symmetric", "Symmetric" } } }
             }
         },
         {
             "minimal_bar",
             "Minimal Strip Visualizer (16:9)",
-            "16x9", "modern", "void_grey", false,
-            "Clean studio minimalist 3-panel bar: Track Card + Wide Spectrum + Woven Scope.",
+            "16x9", "studio_noir", "modern", "void_grey", false, false,
+            "Clean studio minimalist 3-panel strip: Editorial Track Card + Glow Spectrum + Silk Ribbon.",
             {
                 { "track_card",  0.040f, 0.080f, 0.920f, 0.180f, false, { { "style", "Editorial Minimal" } } },
-                { "spectrum",    0.040f, 0.290f, 0.920f, 0.350f, false, {} },
-                { "woven_scope", 0.040f, 0.670f, 0.920f, 0.250f, false, {} }
+                { "spectrum",    0.040f, 0.290f, 0.920f, 0.350f, false, { { "fillStyle", "Glow" } } },
+                { "woven_scope", 0.040f, 0.670f, 0.920f, 0.250f, false, { { "stylePreset", "Silk Ribbon" } } }
             }
         }
     };
     return kPresets;
 }
 
-const CliPresetDef* findCliPreset (const juce::String& slug)
+const CliPresetDef* findCliPreset (const juce::String& slug, bool hasBgMedia = false)
 {
     const auto k = normalizeKey (slug);
+    if (k.isEmpty())
+        return nullptr;
+
     for (const auto& p : getCliPresets())
         if (normalizeKey (p.slug) == k || normalizeKey (p.title) == k)
             return &p;
+
+    // Forgiving aliases for older / simpler LLMs
+    const char* mapped = nullptr;
+    if (k == "auto" || k == "default" || k == "cool" || k == "mv" || k == "cinema" || k == "cyber" || k == "mvcyber")
+        mapped = hasBgMedia ? "mv_cyber_cinema" : "studio_showcase";
+    else if (k == "hud" || k == "overlay" || k == "lighthud")
+        mapped = "mv_hud_overlay";
+    else if (k == "pure" || k == "floating" || k == "frameless" || k == "borderless")
+        mapped = "mv_floating_pure";
+    else if (k == "dock" || k == "bottom" || k == "lowerthird")
+        mapped = "mv_bottom_dock";
+    else if (k == "minimal" || k == "clean")
+        mapped = hasBgMedia ? "mv_bottom_dock" : "minimal_bar";
+    else if (k == "shorts" || k == "reels" || k == "tiktok" || k == "douyin" || k == "vertical")
+        mapped = hasBgMedia ? "mv_vertical_hud" : "cyber_vertical";
+    else if (k == "square" || k == "instagram" || k == "album")
+        mapped = hasBgMedia ? "mv_square_frame" : "square_album";
+    else if (k == "rave" || k == "club" || k == "stage" || k == "vortex")
+        mapped = "rave_stage";
+    else if (k == "retro" || k == "console" || k == "telemetry" || k == "wall")
+        mapped = "retro_console";
+    else if (k == "studio" || k == "showcase" || k == "desk")
+        mapped = "studio_showcase";
+
+    if (mapped != nullptr)
+        for (const auto& p : getCliPresets())
+            if (std::strcmp (p.slug, mapped) == 0)
+                return &p;
     return nullptr;
 }
 
@@ -603,6 +1039,7 @@ struct ResolvedJob
     double     demoDuration  = 5.0;
     double     startSec      = 0.0;
     double     endSec        = -1.0; // <0 = full track
+    double     durationSec   = -1.0; // optional alternative to endSec
     float      gainDb        = 0.0f;
     int        fftSize       = 0;
 
@@ -614,6 +1051,7 @@ struct ResolvedJob
     PinkXP::BackdropMode                     backdrop     = PinkXP::BackdropMode::normal;
     bool                                     backdropExplicit = false;
     bool                                     pureMeter    = false;
+    bool                                     pureMeterExplicit = false;
     PinkXP::BackdropVisibility               backdropVis  {};
     bool                                     hasCustomBackdropVis = false;
     float                                    overlayOpacity = 1.0f;
@@ -623,14 +1061,19 @@ struct ResolvedJob
     // Optional background video / static image
     juce::File                        backgroundVideoFile;
     juce::File                        backgroundImageFile;
-    y2k::video_export::BackgroundFit  backgroundFit  = y2k::video_export::BackgroundFit::cover;
-    float                             backgroundDim  = -1.0f; // <0 = auto default (0.25 if bg set)
+    y2k::video_export::BackgroundFit  backgroundFit  = y2k::video_export::BackgroundFit::autoFit;
+    float                             backgroundDim  = -1.0f; // <0 = auto default (from look or 0.22)
     bool                              backgroundLoop = true;
 
-    // Style
+    // Style & Curated Visual Look
+    juce::String        lookSlug;
+    juce::String        resolvedLookSlug;
+    juce::String        defaultColorMap; // Applied to every module before explicit params overrides
+    bool                useSkinMatchingPalette = false;
     PinkXP::SkinId      skinId          = PinkXP::SkinId::pixelClassic;
     bool                skinExplicit    = false;
     int                 skinVariant     = 0;
+    bool                skinVariantExplicit = false;
     PinkXP::ThemeId     themeId         = PinkXP::ThemeId::blackPink;
     bool                themeExplicit   = false;
     bool                hasCustomSpec   = false;
@@ -662,9 +1105,13 @@ struct ResolvedJob
 
 juce::File resolvePath (const juce::File& baseDir, const juce::String& raw)
 {
-    const auto trimmed = raw.trim();
+    const auto trimmed = raw.trim().unquoted();
     if (trimmed.isEmpty())
         return {};
+    if (trimmed == "~")
+        return juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    if (trimmed.startsWith ("~/") || trimmed.startsWith ("~\\"))
+        return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (trimmed.substring (2));
     if (juce::File::isAbsolutePath (trimmed))
         return juce::File (trimmed);
     return baseDir.getChildFile (trimmed);
@@ -865,19 +1312,30 @@ bool parseJobFromJson (const juce::var& rootVar,
     if (specFile != juce::File {})
         job.baseDir = specFile.getParentDirectory();
 
-    // 1) Audio block
+    // Helper: pick first present property among aliases
+    auto firstProp = [] (const juce::DynamicObject& obj, std::initializer_list<const char*> keys) -> juce::var
+    {
+        for (const char* k : keys)
+            if (obj.hasProperty (k) && ! obj.getProperty (k).isVoid())
+                return obj.getProperty (k);
+        return {};
+    };
+
+    // 1) Audio block (nested OR flat root aliases)
     if (auto* aud = root->getProperty ("audio").getDynamicObject())
     {
-        if (aud->hasProperty ("path"))
-            job.audioFile = resolvePath (job.baseDir, aud->getProperty ("path").toString());
+        if (auto p = firstProp (*aud, { "path", "file", "src", "input" }); p.isString())
+            job.audioFile = resolvePath (job.baseDir, p.toString());
         if (aud->hasProperty ("demo"))
             job.useDemoAudio = (bool) aud->getProperty ("demo");
         if (aud->hasProperty ("demo_duration_sec"))
             job.demoDuration = juce::jlimit (0.5, 60.0, (double) aud->getProperty ("demo_duration_sec"));
-        if (aud->hasProperty ("start_sec"))
-            job.startSec = juce::jmax (0.0, (double) aud->getProperty ("start_sec"));
-        if (aud->hasProperty ("end_sec") && ! aud->getProperty ("end_sec").isVoid())
-            job.endSec = (double) aud->getProperty ("end_sec");
+        if (auto s = firstProp (*aud, { "start_sec", "start" }); ! s.isVoid())
+            job.startSec = juce::jmax (0.0, (double) s);
+        if (auto e = firstProp (*aud, { "end_sec", "end" }); ! e.isVoid())
+            job.endSec = (double) e;
+        if (auto d = firstProp (*aud, { "duration_sec", "duration" }); ! d.isVoid())
+            job.durationSec = juce::jmax (0.1, (double) d);
         if (aud->hasProperty ("gain_db"))
             job.gainDb = juce::jlimit (-24.0f, 24.0f, (float) (double) aud->getProperty ("gain_db"));
         if (aud->hasProperty ("fft_size"))
@@ -887,85 +1345,108 @@ bool parseJobFromJson (const juce::var& rootVar,
     {
         job.audioFile = resolvePath (job.baseDir, root->getProperty ("audio").toString());
     }
+    if (job.audioFile == juce::File {})
+        if (auto p = firstProp (*root, { "audio_path", "input", "music", "track" }); p.isString())
+            job.audioFile = resolvePath (job.baseDir, p.toString());
+    if (root->hasProperty ("demo"))
+        job.useDemoAudio = (bool) root->getProperty ("demo");
+    if (auto s = firstProp (*root, { "start_sec", "start" }); ! s.isVoid())
+        job.startSec = juce::jmax (0.0, (double) s);
+    if (auto e = firstProp (*root, { "end_sec", "end" }); ! e.isVoid())
+        job.endSec = (double) e;
+    if (auto d = firstProp (*root, { "duration_sec", "duration" }); ! d.isVoid())
+        job.durationSec = juce::jmax (0.1, (double) d);
 
-    // 2) Video block
-    if (auto* vid = root->getProperty ("video").getDynamicObject())
+    // 2) Video block (nested OR flat root aliases)
+    auto applyVideoFields = [&] (const juce::DynamicObject& vid, bool isRootFallback)
     {
-        if (vid->hasProperty ("format"))
+        if (auto f = firstProp (vid, { "format", "aspect_ratio", "ratio" }); f.isString())
         {
-            if (! parseVideoFormat (vid->getProperty ("format").toString(), job.format))
-                errors.add ("Invalid video.format: " + vid->getProperty ("format").toString() + " (expected 16x9|9x16|1x1)");
+            if (! parseVideoFormat (f.toString(), job.format))
+                errors.add ("Invalid video.format: " + f.toString() + " (expected 16x9|9x16|1x1)");
         }
-        if (vid->hasProperty ("resolution"))
+        if (auto r = firstProp (vid, { "resolution", "res" }); r.isString())
         {
-            if (! parseResolution (vid->getProperty ("resolution").toString(), job.resolution))
-                errors.add ("Invalid video.resolution: " + vid->getProperty ("resolution").toString() + " (expected 1080p|2k|4k)");
+            if (! parseResolution (r.toString(), job.resolution, &warnings))
+                errors.add ("Invalid video.resolution: " + r.toString() + " (expected 1080p|2k|4k)");
         }
-        if (vid->hasProperty ("fps"))
-            job.fps = (int) vid->getProperty ("fps");
-        if (vid->hasProperty ("bitrate_mbps"))
-            job.videoBitrateBpsOverride = (uint32_t) juce::jlimit (2, 120, (int) std::lround ((double) vid->getProperty ("bitrate_mbps"))) * 1000000u;
-        if (vid->hasProperty ("quality"))
+        if (auto fp = firstProp (vid, { "fps", "frame_rate" }); ! fp.isVoid())
+            job.fps = sanitizeCliFps ((int) fp, &warnings);
+        if (vid.hasProperty ("bitrate_mbps"))
+            job.videoBitrateBpsOverride = (uint32_t) juce::jlimit (2, 120, (int) std::lround ((double) vid.getProperty ("bitrate_mbps"))) * 1000000u;
+        if (vid.hasProperty ("quality"))
         {
-            const auto q = normalizeKey (vid->getProperty ("quality").toString());
+            const auto q = normalizeKey (vid.getProperty ("quality").toString());
             if (q == "web" || q == "social" || q == "compact") job.videoBitrateBpsOverride = 10000000u;
             else if (q == "master" || q == "ultra")            job.videoBitrateBpsOverride = 40000000u;
         }
-        if (vid->hasProperty ("backdrop"))
+        if (vid.hasProperty ("backdrop"))
         {
-            if (! parseBackdropMode (vid->getProperty ("backdrop").toString(), job.backdrop))
-                errors.add ("Invalid video.backdrop: " + vid->getProperty ("backdrop").toString() + " (expected normal|transparent|green_screen)");
+            if (! parseBackdropMode (vid.getProperty ("backdrop").toString(), job.backdrop))
+                errors.add ("Invalid video.backdrop: " + vid.getProperty ("backdrop").toString() + " (expected normal|transparent|green_screen)");
             else
                 job.backdropExplicit = true;
         }
-        if (vid->hasProperty ("pure_meter"))
-            job.pureMeter = (bool) vid->getProperty ("pure_meter");
-        if (vid->hasProperty ("grid_overlay"))
-            job.gridOverlay = (bool) vid->getProperty ("grid_overlay");
-        if (vid->hasProperty ("overlay_opacity"))
+        if (vid.hasProperty ("pure_meter"))
         {
-            job.overlayOpacity = juce::jlimit (0.10f, 1.0f, (float) (double) vid->getProperty ("overlay_opacity"));
+            job.pureMeter = (bool) vid.getProperty ("pure_meter");
+            job.pureMeterExplicit = true;
+        }
+        if (vid.hasProperty ("grid_overlay"))
+            job.gridOverlay = (bool) vid.getProperty ("grid_overlay");
+        if (vid.hasProperty ("overlay_opacity"))
+        {
+            job.overlayOpacity = juce::jlimit (0.10f, 1.0f, (float) (double) vid.getProperty ("overlay_opacity"));
             job.overlayOpacityExplicit = true;
         }
-        if (vid->hasProperty ("background_video"))
-            job.backgroundVideoFile = resolvePath (job.baseDir, vid->getProperty ("background_video").toString());
-        if (vid->hasProperty ("background_image"))
-            job.backgroundImageFile = resolvePath (job.baseDir, vid->getProperty ("background_image").toString());
-        if (vid->hasProperty ("background_fit"))
+        if (auto bv = firstProp (vid, { "background_video", "bg_video", "video_bg" }); bv.isString())
+            job.backgroundVideoFile = resolvePath (job.baseDir, bv.toString());
+        if (auto bi = firstProp (vid, { "background_image", "bg_image", "image_bg" }); bi.isString())
+            job.backgroundImageFile = resolvePath (job.baseDir, bi.toString());
+        if (auto bf = firstProp (vid, { "background_fit", "bg_fit", "fit" }); bf.isString())
         {
-            if (! parseBackgroundFit (vid->getProperty ("background_fit").toString(), job.backgroundFit))
-                warnings.add ("Unknown video.background_fit: " + vid->getProperty ("background_fit").toString());
+            if (! parseBackgroundFit (bf.toString(), job.backgroundFit))
+                warnings.add ("Unknown video.background_fit: " + bf.toString());
         }
-        if (vid->hasProperty ("background_dim"))
-            job.backgroundDim = juce::jlimit (0.0f, 0.95f, (float) (double) vid->getProperty ("background_dim"));
-        if (vid->hasProperty ("background_loop"))
-            job.backgroundLoop = (bool) vid->getProperty ("background_loop");
+        if (auto bd = firstProp (vid, { "background_dim", "bg_dim", "dim" }); ! bd.isVoid())
+            job.backgroundDim = juce::jlimit (0.0f, 0.95f, (float) (double) bd);
+        if (vid.hasProperty ("background_loop"))
+            job.backgroundLoop = (bool) vid.getProperty ("background_loop");
 
-        if (auto* vis = vid->getProperty ("backdrop_visibility").getDynamicObject())
+        if (! isRootFallback)
         {
-            job.hasCustomBackdropVis = true;
-            if (vis->hasProperty ("app_title_bar"))    job.backdropVis.appTitleBar     = (bool) vis->getProperty ("app_title_bar");
-            if (vis->hasProperty ("bottom_toolbar"))   job.backdropVis.bottomToolbar   = (bool) vis->getProperty ("bottom_toolbar");
-            if (vis->hasProperty ("canvas_backdrop"))  job.backdropVis.canvasBackdrop  = (bool) vis->getProperty ("canvas_backdrop");
-            if (vis->hasProperty ("module_chrome"))    job.backdropVis.moduleChrome    = (bool) vis->getProperty ("module_chrome");
-            if (vis->hasProperty ("module_backplate")) job.backdropVis.moduleBackplate = (bool) vis->getProperty ("module_backplate");
-            if (vis->hasProperty ("module_guides"))    job.backdropVis.moduleGuides    = (bool) vis->getProperty ("module_guides");
+            if (auto* vis = vid.getProperty ("backdrop_visibility").getDynamicObject())
+            {
+                job.hasCustomBackdropVis = true;
+                if (vis->hasProperty ("app_title_bar"))    job.backdropVis.appTitleBar     = (bool) vis->getProperty ("app_title_bar");
+                if (vis->hasProperty ("bottom_toolbar"))   job.backdropVis.bottomToolbar   = (bool) vis->getProperty ("bottom_toolbar");
+                if (vis->hasProperty ("canvas_backdrop"))  job.backdropVis.canvasBackdrop  = (bool) vis->getProperty ("canvas_backdrop");
+                if (vis->hasProperty ("module_chrome"))    job.backdropVis.moduleChrome    = (bool) vis->getProperty ("module_chrome");
+                if (vis->hasProperty ("module_backplate")) job.backdropVis.moduleBackplate = (bool) vis->getProperty ("module_backplate");
+                if (vis->hasProperty ("module_guides"))    job.backdropVis.moduleGuides    = (bool) vis->getProperty ("module_guides");
+            }
         }
-    }
+    };
 
-    // 3) Style block
-    if (auto* st = root->getProperty ("style").getDynamicObject())
+    applyVideoFields (*root, /*isRootFallback=*/ true);
+    if (auto* vid = root->getProperty ("video").getDynamicObject())
+        applyVideoFields (*vid, /*isRootFallback=*/ false);
+
+    // 3) Style block (nested OR flat root aliases)
+    auto applyStyleFields = [&] (const juce::DynamicObject& st)
     {
-        if (st->hasProperty ("skin"))
+        if (auto lk = firstProp (st, { "look", "aesthetic", "mood", "vibe" }); lk.isString())
+            job.lookSlug = lk.toString().trim();
+        if (st.hasProperty ("skin") && st.getProperty ("skin").isString())
         {
-            if (! parseSkinSlug (st->getProperty ("skin").toString(), job.skinId))
-                errors.add ("Invalid style.skin: " + st->getProperty ("skin").toString());
+            if (! parseSkinSlug (st.getProperty ("skin").toString(), job.skinId))
+                errors.add ("Invalid style.skin: " + st.getProperty ("skin").toString());
             else
                 job.skinExplicit = true;
         }
-        if (st->hasProperty ("skin_variant"))
+        if (st.hasProperty ("skin_variant"))
         {
-            const auto v = st->getProperty ("skin_variant");
+            const auto v = st.getProperty ("skin_variant");
             if (v.isString())
             {
                 const auto k = normalizeKey (v.toString());
@@ -975,19 +1456,24 @@ bool parseJobFromJson (const juce::var& rootVar,
             {
                 job.skinVariant = ((int) v == 1) ? 1 : 0;
             }
+            job.skinVariantExplicit = true;
         }
-        if (st->hasProperty ("theme"))
+        if (auto th = firstProp (st, { "theme", "palette" }); th.isString())
         {
-            if (! parseThemeSlug (st->getProperty ("theme").toString(), job.themeId))
-                errors.add ("Invalid style.theme: " + st->getProperty ("theme").toString());
+            if (! parseThemeSlug (th.toString(), job.themeId))
+                errors.add ("Invalid style.theme: " + th.toString());
             else
                 job.themeExplicit = true;
         }
-        if (auto* cp = st->getProperty ("custom_palette").getDynamicObject())
+        if (auto* cp = st.getProperty ("custom_palette").getDynamicObject())
         {
             job.hasCustomSpec = parseCustomPaletteJson (*cp, job.customThemeSpec, job.customThemeName, errors, warnings);
         }
-    }
+    };
+
+    applyStyleFields (*root);
+    if (auto* st = root->getProperty ("style").getDynamicObject())
+        applyStyleFields (*st);
 
     // 4) Top-level metadata convenience fields (propagated to track_card modules)
     if (auto* meta = root->getProperty ("metadata").getDynamicObject())
@@ -1050,7 +1536,7 @@ bool parseJobFromJson (const juce::var& rootVar,
 
                     const auto typeStr = it->getProperty ("type").toString().trim();
                     bool typeOk = false;
-                    const auto mtype = stringToModuleType (typeStr, &typeOk);
+                    const auto mtype = parseModuleTypeWithAliases (typeStr, typeOk);
                     if (! typeOk)
                     {
                         errors.add ("layout.items[" + juce::String (idx) + "]: unknown module type '" + typeStr + "'");
@@ -1087,7 +1573,7 @@ bool parseJobFromJson (const juce::var& rootVar,
 
                     const auto typeStr = it->getProperty ("type").toString().trim();
                     bool typeOk = false;
-                    const auto mtype = stringToModuleType (typeStr, &typeOk);
+                    const auto mtype = parseModuleTypeWithAliases (typeStr, typeOk);
                     if (! typeOk)
                     {
                         errors.add ("layout.items[" + juce::String (idx) + "]: unknown module type '" + typeStr + "'");
@@ -1132,6 +1618,59 @@ bool parseJobFromJson (const juce::var& rootVar,
                     job.modules.push_back (std::move (ms));
                 }
             }
+        }
+    }
+    else if (auto* flatMods = root->getProperty ("modules").getArray())
+    {
+        // Forgiving flat root-level "modules": [ { "type": ..., "rect": [...] } ]
+        for (int idx = 0; idx < flatMods->size(); ++idx)
+        {
+            auto* it = (*flatMods)[idx].getDynamicObject();
+            if (it == nullptr) continue;
+
+            const auto typeStr = it->getProperty ("type").toString().trim();
+            bool typeOk = false;
+            const auto mtype = parseModuleTypeWithAliases (typeStr, typeOk);
+            if (! typeOk)
+            {
+                errors.add ("modules[" + juce::String (idx) + "]: unknown module type '" + typeStr + "'");
+                continue;
+            }
+
+            double rx = 0, ry = 0, rw = 0.3, rh = 0.25;
+            if (auto* rectArr = it->getProperty ("rect").getArray(); rectArr != nullptr && rectArr->size() == 4)
+            {
+                rx = (double) (*rectArr)[0]; ry = (double) (*rectArr)[1];
+                rw = (double) (*rectArr)[2]; rh = (double) (*rectArr)[3];
+            }
+            else
+            {
+                rx = (double) getPropOr (*it, "x", 0.0);
+                ry = (double) getPropOr (*it, "y", 0.0);
+                rw = (double) getPropOr (*it, "w", 0.3);
+                rh = (double) getPropOr (*it, "h", 0.25);
+            }
+
+            const bool isNormalized = (rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0
+                                       && rw > 0.0 && rw <= 1.0 && rh > 0.0 && rh <= 1.0);
+            int px = isNormalized ? (int) std::lround (rx * job.canvasSize.x) : (int) std::lround (rx);
+            int py = isNormalized ? (int) std::lround (ry * job.canvasSize.y) : (int) std::lround (ry);
+            int pw = isNormalized ? (int) std::lround (rw * job.canvasSize.x) : (int) std::lround (rw);
+            int ph = isNormalized ? (int) std::lround (rh * job.canvasSize.y) : (int) std::lround (rh);
+
+            px = snap8 (juce::jlimit (0, juce::jmax (0, job.canvasSize.x - 56), px));
+            py = snap8 (juce::jlimit (0, juce::jmax (0, job.canvasSize.y - 56), py));
+            pw = snap8 (juce::jlimit (56, job.canvasSize.x - px, pw), 56);
+            ph = snap8 (juce::jlimit (56, job.canvasSize.y - py, ph), 56);
+
+            ResolvedModuleSpec ms;
+            ms.type           = mtype;
+            ms.typeStr        = moduleTypeToString (mtype);
+            ms.bounds         = { px, py, pw, ph };
+            ms.customTitle    = it->getProperty ("title").toString();
+            ms.themeExclusive = (bool) getPropOr (*it, "theme_exclusive", false);
+            ms.paramsJson     = it->getProperty ("params");
+            job.modules.push_back (std::move (ms));
         }
     }
 
@@ -1189,7 +1728,7 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
     };
 
     // First pass: find --spec so CLI flags can override spec values cleanly
-    juce::File specFile;
+    juce::String specArg;
     for (int i = 1; i < args.size(); ++i)
     {
         const auto& a = args[i];
@@ -1197,22 +1736,35 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
         {
             juce::String val;
             if (getFlagVal (i, a, val))
-                specFile = resolvePath (juce::File::getCurrentWorkingDirectory(), val);
+                specArg = val.trim();
         }
     }
 
-    if (specFile != juce::File {})
+    if (specArg.isNotEmpty())
     {
-        if (! specFile.existsAsFile())
+        juce::String jsonText;
+        juce::File specFile;
+        if (specArg == "-")
         {
-            errors.add ("Spec file does not exist: " + specFile.getFullPathName());
-            return false;
+            jsonText = readStdinUtf8();
         }
+        else
+        {
+            specFile = resolvePath (juce::File::getCurrentWorkingDirectory(), specArg);
+            if (! specFile.existsAsFile())
+            {
+                errors.add ("Spec file does not exist: " + specFile.getFullPathName());
+                return false;
+            }
+            jsonText = stripUtf8Bom (specFile.loadFileAsString());
+        }
+
         juce::var parsed;
-        const auto res = juce::JSON::parse (specFile.loadFileAsString(), parsed);
+        const auto res = juce::JSON::parse (jsonText, parsed);
         if (res.failed())
         {
-            errors.add ("Failed to parse spec JSON (" + specFile.getFileName() + "): " + res.getErrorMessage());
+            const auto label = (specArg == "-") ? juce::String ("stdin") : specFile.getFileName();
+            errors.add ("Failed to parse spec JSON (" + label + "): " + res.getErrorMessage());
             return false;
         }
         parseJobFromJson (parsed, specFile, job, errors, warnings);
@@ -1227,26 +1779,31 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
         juce::String val;
 
         if (flagName == "--spec")             { getFlagVal (i, a, val); continue; }
-        if (flagName == "--audio")            { if (getFlagVal (i, a, val)) job.audioFile = resolvePath (cwd, val); continue; }
+        if (flagName == "--audio" || flagName == "--input")
+                                              { if (getFlagVal (i, a, val)) job.audioFile = resolvePath (cwd, val); continue; }
         if (flagName == "--demo")             { job.useDemoAudio = true; continue; }
         if (flagName == "--bg-video")         { if (getFlagVal (i, a, val)) job.backgroundVideoFile = resolvePath (cwd, val); continue; }
         if (flagName == "--bg-image")         { if (getFlagVal (i, a, val)) job.backgroundImageFile = resolvePath (cwd, val); continue; }
         if (flagName == "--bg-dim")           { if (getFlagVal (i, a, val)) job.backgroundDim = juce::jlimit (0.0f, 0.95f, val.getFloatValue()); continue; }
-        if (flagName == "--bg-fit")           { if (getFlagVal (i, a, val) && ! parseBackgroundFit (val, job.backgroundFit)) errors.add ("Invalid --bg-fit: " + val); continue; }
+        if (flagName == "--bg-fit")           { if (getFlagVal (i, a, val) && ! parseBackgroundFit (val, job.backgroundFit)) errors.add ("Invalid --bg-fit: " + val + " (expected auto|cover|contain|stretch)"); continue; }
         if (flagName == "--no-bg-loop")       { job.backgroundLoop = false; continue; }
         if (flagName == "--preset")           { if (getFlagVal (i, a, val)) job.presetSlug = val.trim(); continue; }
+        if (flagName == "--look" || flagName == "--vibe" || flagName == "--aesthetic")
+                                              { if (getFlagVal (i, a, val)) job.lookSlug = val.trim(); continue; }
         if (flagName == "--short-code")       { if (getFlagVal (i, a, val)) job.shortCode = val.trim(); continue; }
         if (flagName == "--preset-package")   { if (getFlagVal (i, a, val)) job.presetPackageDir = resolvePath (cwd, val); continue; }
         if (flagName == "--skin")             { if (getFlagVal (i, a, val)) { if (! parseSkinSlug (val, job.skinId)) errors.add ("Invalid --skin: " + val); else job.skinExplicit = true; } continue; }
-        if (flagName == "--skin-variant")     { if (getFlagVal (i, a, val)) job.skinVariant = (normalizeKey (val) == "luna" || normalizeKey (val) == "mercury" || val.getIntValue() == 1) ? 1 : 0; continue; }
-        if (flagName == "--theme")            { if (getFlagVal (i, a, val)) { if (! parseThemeSlug (val, job.themeId)) errors.add ("Invalid --theme: " + val); else job.themeExplicit = true; } continue; }
+        if (flagName == "--skin-variant")     { if (getFlagVal (i, a, val)) { job.skinVariant = (normalizeKey (val) == "luna" || normalizeKey (val) == "mercury" || val.getIntValue() == 1) ? 1 : 0; job.skinVariantExplicit = true; } continue; }
+        if (flagName == "--theme" || flagName == "--palette")
+                                              { if (getFlagVal (i, a, val)) { if (! parseThemeSlug (val, job.themeId)) errors.add ("Invalid --theme: " + val); else job.themeExplicit = true; } continue; }
         if (flagName == "--backdrop")         { if (getFlagVal (i, a, val)) { if (! parseBackdropMode (val, job.backdrop)) errors.add ("Invalid --backdrop: " + val); else job.backdropExplicit = true; } continue; }
-        if (flagName == "--pure-meter")       { job.pureMeter = true; continue; }
+        if (flagName == "--pure-meter")       { job.pureMeter = true; job.pureMeterExplicit = true; continue; }
         if (flagName == "--opacity")          { if (getFlagVal (i, a, val)) { job.overlayOpacity = juce::jlimit (0.10f, 1.0f, val.getFloatValue()); job.overlayOpacityExplicit = true; } continue; }
-        if (flagName == "--format")           { if (getFlagVal (i, a, val) && ! parseVideoFormat (val, job.format)) errors.add ("Invalid --format: " + val); continue; }
+        if (flagName == "--format" || flagName == "--ratio")
+                                              { if (getFlagVal (i, a, val) && ! parseVideoFormat (val, job.format)) errors.add ("Invalid --format: " + val); continue; }
         if (flagName == "--res" || flagName == "--resolution")
-                                              { if (getFlagVal (i, a, val) && ! parseResolution (val, job.resolution)) errors.add ("Invalid --res: " + val); continue; }
-        if (flagName == "--fps")              { if (getFlagVal (i, a, val)) job.fps = val.getIntValue(); continue; }
+                                              { if (getFlagVal (i, a, val) && ! parseResolution (val, job.resolution, &warnings)) errors.add ("Invalid --res: " + val); continue; }
+        if (flagName == "--fps")              { if (getFlagVal (i, a, val)) job.fps = sanitizeCliFps (val.getIntValue(), &warnings); continue; }
         if (flagName == "--bitrate")          { if (getFlagVal (i, a, val)) job.videoBitrateBpsOverride = (uint32_t) juce::jlimit (2, 120, juce::roundToInt (val.getDoubleValue())) * 1000000u; continue; }
         if (flagName == "--quality")
         {
@@ -1261,6 +1818,7 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
         }
         if (flagName == "--start")            { if (getFlagVal (i, a, val)) job.startSec = juce::jmax (0.0, val.getDoubleValue()); continue; }
         if (flagName == "--end")              { if (getFlagVal (i, a, val)) job.endSec = val.getDoubleValue(); continue; }
+        if (flagName == "--duration")         { if (getFlagVal (i, a, val)) job.durationSec = juce::jmax (0.1, val.getDoubleValue()); continue; }
         if (flagName == "--gain")             { if (getFlagVal (i, a, val)) job.gainDb = juce::jlimit (-24.0f, 24.0f, val.getFloatValue()); continue; }
         if (flagName == "--title")            { if (getFlagVal (i, a, val)) job.globalTitle = val; continue; }
         if (flagName == "--artist")           { if (getFlagVal (i, a, val)) job.globalArtist = val; continue; }
@@ -1278,6 +1836,10 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
         warnings.add ("Ignoring unrecognized CLI flag: " + a);
     }
 
+    // Apply --duration / duration_sec if explicit endSec was not provided
+    if (job.endSec < 0.0 && job.durationSec > 0.0)
+        job.endSec = job.startSec + job.durationSec;
+
     // Recompute logical canvas after CLI --format override
     job.canvasSize = y2k::video_export::getFormatResolution (job.format, y2k::video_export::VideoExportResolution::p1080);
 
@@ -1291,8 +1853,6 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
     {
         if (! job.backdropExplicit)
             job.backdrop = PinkXP::BackdropMode::transparent;
-        if (job.backgroundDim < 0.0f)
-            job.backgroundDim = 0.25f;
         if (! job.hasCustomBackdropVis)
         {
             job.backdropVis.appTitleBar     = false;
@@ -1315,11 +1875,18 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
         }
     }
 
-    // Default layout preset when none specified
+    // Default layout preset when none specified (flagship MV Cyber Cinema for 16:9 video overlays!)
     if (job.modules.empty() && job.presetSlug.isEmpty() && job.shortCode.isEmpty() && job.presetPackageDir == juce::File {})
     {
         if (hasBgMedia)
-            job.presetSlug = (job.format == y2k::video_export::VideoExportFormat::portrait9x16) ? "mv_vertical_hud" : "mv_hud_overlay";
+        {
+            if (job.format == y2k::video_export::VideoExportFormat::portrait9x16)
+                job.presetSlug = "mv_vertical_hud";
+            else if (job.format == y2k::video_export::VideoExportFormat::square1x1)
+                job.presetSlug = "mv_square_frame";
+            else
+                job.presetSlug = "mv_cyber_cinema";
+        }
         else if (job.format == y2k::video_export::VideoExportFormat::portrait9x16)
             job.presetSlug = "cyber_vertical";
         else if (job.format == y2k::video_export::VideoExportFormat::square1x1)
@@ -1332,8 +1899,49 @@ bool parseCliArgsIntoJob (const juce::StringArray& args,
 }
 
 // ============================================================================
-// 6. Apply Style, Reflect Module Params & Build OfflineExportSpec
+// 6. Apply Style, Cohesive Look ColorMap, Reflect Module Params & ExportSpec
 // ============================================================================
+void applyDefaultColorMapToModule (ModulePanel& panel, const juce::String& colorMapName)
+{
+    if (colorMapName.isEmpty())
+        return;
+
+    std::vector<ParamDef> defs;
+    panel.buildFullParamDefs (defs);
+
+    const auto desired = normalizeKey (colorMapName);
+    auto pickChoiceIndex = [] (const ParamDef& d, const juce::String& targetNorm) -> int
+    {
+        for (int ci = 0; ci < d.choices.size(); ++ci)
+            if (normalizeKey (d.choices[ci]) == targetNorm)
+                return ci;
+        return -1;
+    };
+
+    for (const auto& d : defs)
+    {
+        if (d.kind != ParamDef::Kind::choice || d.choices.isEmpty())
+            continue;
+        const auto nid = normalizeKey (d.id);
+        if (nid == "colormap" || nid == "colormode" || nid == "color"
+            || nid == "polarcolor" || nid == "wavecolor" || nid == "scattercolor")
+        {
+            int idx = pickChoiceIndex (d, desired);
+            if (idx < 0) idx = pickChoiceIndex (d, "dualaccent");
+            if (idx < 0) idx = pickChoiceIndex (d, "theme");
+            if (idx >= 0)
+                panel.setFullParamValue (d.id, (double) idx);
+        }
+        else if (panel.getModuleType() == ModuleType::stereoSpeakers && nid == "speakercolors")
+        {
+            const juce::String spTarget = (desired == "theme") ? "theme" : "dualaccent";
+            const int idx = pickChoiceIndex (d, spTarget);
+            if (idx >= 0)
+                panel.setFullParamValue (d.id, (double) idx);
+        }
+    }
+}
+
 void applyModuleParamsFromJson (ModulePanel& panel,
                                 const juce::DynamicObject& paramsObj,
                                 const juce::File& baseDir,
@@ -1341,6 +1949,14 @@ void applyModuleParamsFromJson (ModulePanel& panel,
 {
     std::vector<ParamDef> defs;
     panel.buildFullParamDefs (defs);
+
+    auto findByNormId = [&] (const juce::String& targetNorm) -> const ParamDef*
+    {
+        for (const auto& d : defs)
+            if (normalizeKey (d.id) == targetNorm)
+                return &d;
+        return nullptr;
+    };
 
     auto findParam = [&] (const juce::String& rawKey) -> const ParamDef*
     {
@@ -1352,16 +1968,46 @@ void applyModuleParamsFromJson (ModulePanel& panel,
         // Friendly TrackCard aliases
         if (panel.getModuleType() == ModuleType::trackCard)
         {
-            juce::String mapped;
-            if (nk == "title" || nk == "song" || nk == "name")       mapped = "tracktitle";
-            else if (nk == "artist" || nk == "producer" || nk == "author") mapped = "producercredit";
-            else if (nk == "bpm")                                    mapped = "custombpm";
-            else if (nk == "key")                                    mapped = "customkey";
-            if (mapped.isNotEmpty())
-                for (const auto& d : defs)
-                    if (normalizeKey (d.id) == mapped)
-                        return &d;
+            if (nk == "title" || nk == "song" || nk == "name")             return findByNormId ("tracktitle");
+            if (nk == "artist" || nk == "producer" || nk == "author")      return findByNormId ("producercredit");
+            if (nk == "bpm")                                               return findByNormId ("custombpm");
+            if (nk == "key")                                               return findByNormId ("customkey");
         }
+
+        // Cross-module forgiving aliases for older / simpler LLMs
+        if (nk == "color" || nk == "colormap" || nk == "colormode" || nk == "palette" || nk == "gradient")
+        {
+            for (const char* cid : { "colormap", "colormode", "color", "polarcolor", "wavecolor", "scattercolor" })
+                if (const auto* found = findByNormId (cid))
+                    return found;
+        }
+        if (nk == "mode" || nk == "visualmode")
+        {
+            if (panel.getModuleType() == ModuleType::visualStage)   return findByNormId ("polarmode");
+            if (panel.getModuleType() == ModuleType::oscilloscope)  return findByNormId ("displaymode");
+            if (panel.getModuleType() == ModuleType::spectrogram3d) return findByNormId ("renderstyle");
+            if (panel.getModuleType() == ModuleType::vuMeter)       return findByNormId ("metertype");
+        }
+        if (nk == "style")
+        {
+            if (panel.getModuleType() == ModuleType::spectrum)      return findByNormId ("fillstyle");
+            if (panel.getModuleType() == ModuleType::wovenScope)    return findByNormId ("stylepreset");
+            if (panel.getModuleType() == ModuleType::spectrogram3d) return findByNormId ("renderstyle");
+            if (panel.getModuleType() == ModuleType::vuMeter)       return findByNormId ("bardialstyle");
+        }
+        if (nk == "shape")
+        {
+            if (panel.getModuleType() == ModuleType::liquidChrome)  return findByNormId ("lcshape");
+            if (panel.getModuleType() == ModuleType::visualStage)   return findByNormId ("polarwireshape");
+            if (panel.getModuleType() == ModuleType::stereoField)   return findByNormId ("dotshape");
+        }
+        if (nk == "material" && panel.getModuleType() == ModuleType::liquidChrome)
+            return findByNormId ("lcmaterial");
+        if (nk == "model" && panel.getModuleType() == ModuleType::stereoSpeakers)
+            return findByNormId ("speakermodel");
+        if (nk == "camera" && panel.getModuleType() == ModuleType::spectrogram3d)
+            return findByNormId ("camerapreset");
+
         return nullptr;
     };
 
@@ -1491,8 +2137,11 @@ void applyModuleParamsFromJson (ModulePanel& panel,
 void applyJobStyleToPinkXP (const ResolvedJob& job, const y2k::preset::ThemeSnippet* pkgTheme = nullptr)
 {
     PinkXP::setUiScale (1.0f);
+    PinkXP::setPresetDecor ({});
+    PinkXP::resetBackdropVisibility();
 
-    if (pkgTheme != nullptr && pkgTheme->present && ! job.skinExplicit && ! job.themeExplicit && ! job.hasCustomSpec)
+    if (pkgTheme != nullptr && pkgTheme->present && ! job.skinExplicit && ! job.themeExplicit
+        && ! job.hasCustomSpec && job.lookSlug.isEmpty())
     {
         if (pkgTheme->includeSkin)
             PinkXP::applySkinVariant ((PinkXP::SkinId) pkgTheme->skinId, juce::jmax (0, pkgTheme->skinVariant));
@@ -1515,7 +2164,7 @@ void applyJobStyleToPinkXP (const ResolvedJob& job, const y2k::preset::ThemeSnip
             PinkXP::applyThemeFromSpec (job.customThemeSpec, job.customThemeName);
         else if (job.themeExplicit)
             PinkXP::applyTheme (job.themeId);
-        else if (job.skinExplicit)
+        else if (job.useSkinMatchingPalette || job.skinExplicit)
             PinkXP::applyMatchingSkinPalette();
         else
             PinkXP::applyTheme (job.themeId);
@@ -1543,8 +2192,10 @@ bool buildExportBundle (ResolvedJob& job,
                         BuiltExportBundle& out)
 {
     // 1) Resolve layout from preset_package / short_code / built-in preset / inline modules
+    const bool hasBgMedia = (job.backgroundVideoFile != juce::File {} || job.backgroundImageFile != juce::File {});
     y2k::preset::PresetPackage loadedPkg;
     bool hasLoadedPkg = false;
+    const CliPresetDef* matchedPreset = nullptr;
 
     if (job.presetPackageDir != juce::File {})
     {
@@ -1569,19 +2220,21 @@ bool buildExportBundle (ResolvedJob& job,
     }
     else if (job.modules.empty() && job.presetSlug.isNotEmpty())
     {
-        const auto* preset = findCliPreset (job.presetSlug);
-        if (preset == nullptr)
+        matchedPreset = findCliPreset (job.presetSlug, hasBgMedia);
+        if (matchedPreset == nullptr)
         {
             out.errors.add ("Unknown layout preset '" + job.presetSlug + "'. Run 'y2kmeter presets' to list valid presets.");
             return false;
         }
 
-        if (! job.skinExplicit)
-            parseSkinSlug (preset->recommendedSkin, job.skinId);
-        if (! job.themeExplicit && ! job.hasCustomSpec)
-            parseThemeSlug (preset->recommendedTheme, job.themeId);
+        if (matchedPreset->defaultPureMeter && ! job.pureMeterExplicit)
+        {
+            job.pureMeter = true;
+            if (! job.hasCustomBackdropVis)
+                job.backdropVis.moduleChrome = false;
+        }
 
-        for (const auto& item : preset->items)
+        for (const auto& item : matchedPreset->items)
         {
             bool ok = false;
             const auto mt = stringToModuleType (item.type, &ok);
@@ -1606,6 +2259,72 @@ bool buildExportBundle (ResolvedJob& job,
             }
             job.modules.push_back (std::move (ms));
         }
+    }
+
+    // 1b) Resolve curated visual look (--look or preset's recommended_look)
+    const CliLookDef* activeLook = nullptr;
+    if (job.lookSlug.isNotEmpty())
+    {
+        activeLook = findCliLook (job.lookSlug);
+        if (activeLook == nullptr)
+        {
+            out.errors.add ("Unknown look '" + job.lookSlug + "'. Run 'y2kmeter looks' to list valid curated looks.");
+            return false;
+        }
+    }
+    else if (matchedPreset != nullptr && matchedPreset->recommendedLook != nullptr && matchedPreset->recommendedLook[0] != '\0')
+    {
+        activeLook = findCliLook (matchedPreset->recommendedLook);
+    }
+
+    if (activeLook != nullptr)
+    {
+        job.resolvedLookSlug = activeLook->slug;
+        if (! job.skinExplicit)
+        {
+            parseSkinSlug (activeLook->skinSlug, job.skinId);
+            if (! job.skinVariantExplicit)
+                job.skinVariant = activeLook->skinVariant;
+        }
+        if (! job.themeExplicit && ! job.hasCustomSpec)
+        {
+            if (activeLook->themeSlug != nullptr && activeLook->themeSlug[0] != '\0')
+            {
+                parseThemeSlug (activeLook->themeSlug, job.themeId);
+                job.useSkinMatchingPalette = false;
+            }
+            else if (! job.skinExplicit)
+            {
+                job.useSkinMatchingPalette = true;
+            }
+        }
+        if (activeLook->colorMap != nullptr && activeLook->colorMap[0] != '\0')
+            job.defaultColorMap = activeLook->colorMap;
+        if (hasBgMedia && job.backgroundDim < 0.0f)
+            job.backgroundDim = activeLook->recommendedDim;
+    }
+    else if (matchedPreset != nullptr)
+    {
+        if (! job.skinExplicit)
+            parseSkinSlug (matchedPreset->recommendedSkin, job.skinId);
+        if (! job.themeExplicit && ! job.hasCustomSpec && matchedPreset->recommendedTheme != nullptr && matchedPreset->recommendedTheme[0] != '\0')
+            parseThemeSlug (matchedPreset->recommendedTheme, job.themeId);
+    }
+
+    // Fallback background dim if still unset
+    if (job.backgroundDim < 0.0f)
+        job.backgroundDim = hasBgMedia ? 0.22f : 0.0f;
+
+    // Resolve clean effective Title / Artist once (shared by TrackCard & short_code metadata)
+    juce::String effectiveTitle  = job.globalTitle;
+    juce::String effectiveArtist = job.globalArtist;
+    if (effectiveTitle.isEmpty() && job.audioFile != juce::File {})
+    {
+        juce::String parsedArtist, parsedTitle;
+        parseArtistTitleFromFilename (job.audioFile, parsedArtist, parsedTitle);
+        effectiveTitle = parsedTitle;
+        if (effectiveArtist.isEmpty())
+            effectiveArtist = parsedArtist;
     }
 
     // Apply visual style before instantiating modules so theme-dependent defaults align
@@ -1656,29 +2375,67 @@ bool buildExportBundle (ResolvedJob& job,
                     if (ms.themeExclusive)
                         panel->setThemeExclusive (true);
 
+                    // Apply look-wide color cohesion first (explicit user params below can override any module)
+                    if (job.defaultColorMap.isNotEmpty())
+                        applyDefaultColorMapToModule (*panel, job.defaultColorMap);
+
                     // Prevent offline TrackCard from pulling whatever random song is playing on the user's desktop
+                    bool trackCardLoadedCover = false;
                     if (auto* tc = dynamic_cast<TrackCardModule*> (panel.get()))
                     {
                         tc->setFollowSystemEnabled (false);
-                        if (job.globalTitle.isNotEmpty())  tc->setTrackTitle (job.globalTitle);
-                        if (job.globalArtist.isNotEmpty()) tc->setProducerCredit (job.globalArtist);
+                        if (effectiveTitle.isNotEmpty())   tc->setTrackTitle (effectiveTitle);
+                        if (effectiveArtist.isNotEmpty())  tc->setProducerCredit (effectiveArtist);
                         if (job.globalBpm.isNotEmpty())    tc->setCustomBpm (job.globalBpm);
                         if (job.globalKey.isNotEmpty())    tc->setCustomKey (job.globalKey);
+                        if (job.globalBpm.isEmpty() && job.globalKey.isEmpty())
+                            tc->setShowBpmKeyEnabled (false);
                         if (job.globalCoverFile.existsAsFile())
                         {
                             if (tc->loadCustomCoverFromFile (job.globalCoverFile))
+                            {
                                 tc->setShowCoverSlotEnabled (true);
-                        }
-                        else if (job.globalTitle.isEmpty() && job.audioFile.existsAsFile())
-                        {
-                            // Auto-populate clean title from audio filename if nothing was provided
-                            tc->setTrackTitle (job.audioFile.getFileNameWithoutExtension().substring (0, 64));
-                            tc->setProducerCredit ("Y2K METER");
+                                trackCardLoadedCover = true;
+                            }
                         }
                     }
 
+                    bool explicitColorOverride = false;
+                    bool explicitShowCoverSlot = false;
+                    bool explicitCoverParam    = false;
                     if (auto* pobj = ms.paramsJson.getDynamicObject())
+                    {
+                        for (const auto& prop : pobj->getProperties())
+                        {
+                            const auto nk = normalizeKey (prop.name.toString());
+                            if (nk == "colormap" || nk == "colormode" || nk == "color" || nk == "palette"
+                                || nk == "gradient" || nk == "polarcolor" || nk == "wavecolor"
+                                || nk == "scattercolor" || nk == "speakercolors")
+                                explicitColorOverride = true;
+                            if (nk == "showcoverslot")
+                                explicitShowCoverSlot = true;
+                            if (nk == "cover" || nk == "coverpath" || nk == "coverimage")
+                                explicitCoverParam = true;
+                        }
                         applyModuleParamsFromJson (*panel, *pobj, job.baseDir, out.warnings);
+                    }
+
+                    // Re-apply look colorMap AFTER stylePreset params (e.g. WovenScope Cyber Loom
+                    // resets colorMap internally when stylePreset is applied) unless user explicitly overrode color.
+                    if (job.defaultColorMap.isNotEmpty() && ! explicitColorOverride)
+                        applyDefaultColorMapToModule (*panel, job.defaultColorMap);
+
+                    // Hide empty "+ Drop cover" placeholder box in rendered videos when no cover file
+                    // was supplied and coverStyle isn't a self-drawing graphic (Spinning Vinyl=1 / Y2K CD-ROM=2).
+                    if (auto* tc = dynamic_cast<TrackCardModule*> (panel.get()))
+                    {
+                        if (! trackCardLoadedCover && ! explicitCoverParam && ! explicitShowCoverSlot)
+                        {
+                            const int cs = juce::roundToInt (tc->getFullParamValue ("coverStyle"));
+                            if (cs != 1 && cs != 2)
+                                tc->setShowCoverSlotEnabled (false);
+                        }
+                    }
 
                     auto state = panel->savePersistentState();
                     if (state.isValid())
@@ -1807,7 +2564,7 @@ bool buildExportBundle (ResolvedJob& job,
         y2k::preset::PresetPackage pkg;
         pkg.schemaVersion = y2k::preset::Limits::kSchemaVersion;
         pkg.kind          = y2k::preset::PresetKind::fullSetup;
-        pkg.title         = job.globalTitle.isNotEmpty() ? job.globalTitle : "AI Visualizer Layout";
+        pkg.title         = effectiveTitle.isNotEmpty() ? effectiveTitle : "AI Visualizer Layout";
         pkg.appVersion    = JucePlugin_VersionString;
         pkg.refCanvasW    = job.canvasSize.x;
         pkg.refCanvasH    = job.canvasSize.y;
@@ -1846,33 +2603,38 @@ int cmdHelp (const CliStreams& io)
         "\n"
         "Usage:\n"
         "  y2kmeter schema   [--summary | --module <type>] Output machine-readable JSON capability schema\n"
-        "  y2kmeter presets  [--json]                      List built-in layout & MV overlay presets\n"
-        "  y2kmeter validate [--spec job.json] [flags]     Validate layout, params & media files\n"
-        "  y2kmeter preview  [--spec job.json] [flags] --out preview.png [--at <sec>] [--filmstrip <2..6>]\n"
-        "  y2kmeter render   [--spec job.json] [flags] --out output.mp4  [--progress jsonl|none]\n"
+        "  y2kmeter looks    [--json]                      List 12 curated visual looks (skin + theme + colormap)\n"
+        "  y2kmeter presets  [--json]                      List 13 built-in layout & MV overlay presets\n"
+        "  y2kmeter validate [--spec job.json|-] [flags]   Validate layout, params & media files\n"
+        "  y2kmeter preview  [--spec job.json|-] [flags] --out preview.png [--at <sec>] [--filmstrip <2..6>]\n"
+        "  y2kmeter render   [--spec job.json|-] [flags] --out output.mp4  [--progress jsonl|none]\n"
         "  y2kmeter --version                              Print version\n"
         "\n"
-        "Quick Flags (work standalone or as overrides on top of --spec job.json):\n"
+        "Easiest 1-Liner (works great with zero custom JSON):\n"
+        "  y2kmeter render --bg-video \"mv.mp4\" --look cyber_pink --out \"out.mp4\"\n"
+        "\n"
+        "Quick Flags (work standalone or as overrides on top of --spec job.json / --spec - for stdin):\n"
         "  --audio <file>            Audio/video file (MP3/WAV/FLAC/M4A/OGG/MP4; auto-uses --bg-video if omitted)\n"
         "  --demo                    Use built-in 128 BPM demo beat track\n"
         "  --bg-video <mp4>          Composite transparent Y2K meters over a background video (auto transparent)\n"
         "  --bg-image <png/jpg>      Composite transparent Y2K meters over a static background image\n"
-        "  --bg-dim <0..0.95>        Darken background media for meter contrast (default 0.25 with bg media)\n"
-        "  --bg-fit <cover|contain|stretch>  Background framing mode (default cover)\n"
-        "  --preset <slug>           Built-in preset (e.g. mv_hud_overlay, mv_cinema_frame, studio_showcase)\n"
+        "  --bg-dim <0..0.95>        Darken background media for meter contrast (default from look, ~0.20)\n"
+        "  --bg-fit <auto|cover|contain|stretch>  Background framing (default auto: cover if close, contain if 4:3/vertical)\n"
+        "  --look <slug>             Curated aesthetic bundle (cyber_pink, acid_chrome, midnight_vcd, redline_rave, ...)\n"
+        "  --preset <slug>           Built-in preset (mv_cyber_cinema, mv_hud_overlay, mv_floating_pure, rave_stage, ...)\n"
         "  --short-code <code...>    Load a Y2K-SET://1-... desktop short code\n"
         "  --preset-package <dir>    Load a .y2kpreset Workshop folder\n"
-        "  --skin <slug>             Visual skin (pixel_classic, chrome, neon, glass, crt, redline, ...)\n"
-        "  --theme <slug>            Color theme (black_pink, cyber_lilac, starlight, crimson_noir, ...)\n"
+        "  --skin <slug>             Override visual skin (pixel_classic, chrome, neon, glass, crt, redline, ...)\n"
+        "  --theme <slug>            Override color theme (black_pink, cyber_lilac, starlight, crimson_noir, ...)\n"
         "  --backdrop <mode>         normal | transparent | green_screen\n"
         "  --opacity <0.1..1.0>      Overlay opacity in transparent mode\n"
         "  --pure-meter              Hide module titlebars & frames (pure floating meters)\n"
-        "  --format <ratio>          16x9 | 9x16 | 1x1\n"
+        "  --format <ratio>          16x9 | 9x16 | 1x1 (aliases: 16:9, 9:16, shorts, reels, douyin, square)\n"
         "  --res <res>               1080p | 2k | 4k\n"
         "  --fps <30|60|120>         Output frame rate (4K capped to 60)\n"
         "  --quality <web|high|master> / --bitrate <mbps>  Video bitrate preset (web=10M, high=default, master=40M)\n"
-        "  --start <sec> --end <sec> Trim window in seconds (omit for full track)\n"
-        "  --title <str> --artist <str> --cover <imgfile>  Auto-fill Track Card metadata\n"
+        "  --start <sec> --end <sec> / --duration <sec>    Trim window in seconds (omit for full track)\n"
+        "  --title <str> --artist <str> --cover <imgfile>  Auto-fill Track Card (auto-parsed from filename if omitted)\n"
     );
     return 0;
 }
@@ -1901,7 +2663,25 @@ int cmdSchema (const juce::StringArray& args, const CliStreams& io)
     root->setProperty ("resolutions", juce::Array<juce::var> { "1080p", "2k", "4k" });
     root->setProperty ("fps_options", juce::Array<juce::var> { 30, 60, 120 });
     root->setProperty ("backdrops",   juce::Array<juce::var> { "normal", "transparent", "green_screen" });
-    root->setProperty ("background_fits", juce::Array<juce::var> { "cover", "contain", "stretch" });
+    root->setProperty ("background_fits", juce::Array<juce::var> { "auto", "cover", "contain", "stretch" });
+
+    // Curated Looks (skin + theme + colormap bundles)
+    juce::Array<juce::var> looksArr;
+    for (const auto& l : getCliLooks())
+    {
+        auto o = std::make_unique<juce::DynamicObject>();
+        o->setProperty ("slug", l.slug);
+        o->setProperty ("title", l.title);
+        o->setProperty ("skin", l.skinSlug);
+        o->setProperty ("skin_variant", l.skinVariant);
+        o->setProperty ("theme", (l.themeSlug != nullptr && l.themeSlug[0] != '\0') ? juce::String (l.themeSlug) : juce::String ("skin_default"));
+        o->setProperty ("color_map", l.colorMap);
+        o->setProperty ("recommended_dim", (double) l.recommendedDim);
+        o->setProperty ("moods", l.moods);
+        o->setProperty ("description", l.description);
+        looksArr.add (juce::var (o.release()));
+    }
+    root->setProperty ("looks", looksArr);
 
     // Skins
     juce::Array<juce::var> skinsArr;
@@ -1935,9 +2715,11 @@ int cmdSchema (const juce::StringArray& args, const CliStreams& io)
         o->setProperty ("slug", p.slug);
         o->setProperty ("title", p.title);
         o->setProperty ("recommended_format", p.recommendedFormat);
+        o->setProperty ("recommended_look", p.recommendedLook);
         o->setProperty ("recommended_skin", p.recommendedSkin);
-        o->setProperty ("recommended_theme", p.recommendedTheme);
+        o->setProperty ("recommended_theme", (p.recommendedTheme != nullptr && p.recommendedTheme[0] != '\0') ? juce::String (p.recommendedTheme) : juce::String ("skin_default"));
         o->setProperty ("designed_for_video_overlay", p.designedForVideoOverlay);
+        o->setProperty ("default_pure_meter", p.defaultPureMeter);
         o->setProperty ("description", p.description);
         presetsArr.add (juce::var (o.release()));
     }
@@ -2043,15 +2825,49 @@ int cmdSchema (const juce::StringArray& args, const CliStreams& io)
     root->setProperty ("modules", modsArr);
 
     auto jobSpecDoc = std::make_unique<juce::DynamicObject>();
-    jobSpecDoc->setProperty ("audio",    "object: { path, demo, demo_duration_sec, start_sec, end_sec, gain_db, fft_size }");
-    jobSpecDoc->setProperty ("video",    "object: { format, resolution, fps, quality (web|high|master), bitrate_mbps, backdrop, pure_meter, overlay_opacity, background_video, background_image, background_fit (cover|contain|stretch), background_dim (0..0.95), background_loop, backdrop_visibility: { app_title_bar, bottom_toolbar, canvas_backdrop, module_chrome, module_backplate, module_guides } }");
-    jobSpecDoc->setProperty ("style",    "object: { skin, skin_variant (classic|luna / ice|mercury), theme, custom_palette: { share_code, hue, brightness, vibe, bg_tint, neon, harmony, pattern, pattern_tint, overrides } }");
+    jobSpecDoc->setProperty ("audio",    "object: { path, demo, demo_duration_sec, start_sec, end_sec, duration_sec, gain_db, fft_size }");
+    jobSpecDoc->setProperty ("video",    "object: { format, resolution, fps, quality (web|high|master), bitrate_mbps, backdrop, pure_meter, overlay_opacity, background_video, background_image, background_fit (auto|cover|contain|stretch), background_dim (0..0.95), background_loop, backdrop_visibility: { app_title_bar, bottom_toolbar, canvas_backdrop, module_chrome, module_backplate, module_guides } }");
+    jobSpecDoc->setProperty ("style",    "object: { look, skin, skin_variant (classic|luna / ice|mercury), theme, custom_palette: { share_code, hue, brightness, vibe, bg_tint, neon, harmony, pattern, pattern_tint, overrides } }");
     jobSpecDoc->setProperty ("metadata", "object: { title, artist, bpm, key, cover }");
     jobSpecDoc->setProperty ("layout",   "object: { kind: 'grid'|'rect', padding, gap, rows[], cols[], items: [{ type, row, col, row_span, col_span, rect: [x,y,w,h], theme_exclusive, params: {} }] } (or top-level preset / short_code / preset_package)");
     jobSpecDoc->setProperty ("stickers", "array: [{ path, rect: [x,y,w,h], opacity, beads }]");
     root->setProperty ("job_spec", juce::var (jobSpecDoc.release()));
 
     io.outLine (toPrettyJson (juce::var (root.release())));
+    return 0;
+}
+
+int cmdLooks (const juce::StringArray& args, const CliStreams& io)
+{
+    const bool jsonOut = args.contains ("--json");
+    if (jsonOut)
+    {
+        juce::Array<juce::var> arr;
+        for (const auto& l : getCliLooks())
+        {
+            auto o = std::make_unique<juce::DynamicObject>();
+            o->setProperty ("slug", l.slug);
+            o->setProperty ("title", l.title);
+            o->setProperty ("skin", l.skinSlug);
+            o->setProperty ("skin_variant", l.skinVariant);
+            o->setProperty ("theme", (l.themeSlug != nullptr && l.themeSlug[0] != '\0') ? juce::String (l.themeSlug) : juce::String ("skin_default"));
+            o->setProperty ("color_map", l.colorMap);
+            o->setProperty ("recommended_dim", (double) l.recommendedDim);
+            o->setProperty ("moods", l.moods);
+            o->setProperty ("description", l.description);
+            arr.add (juce::var (o.release()));
+        }
+        io.outLine (toPrettyJson (juce::var (arr)));
+        return 0;
+    }
+
+    for (const auto& l : getCliLooks())
+    {
+        io.outLine (juce::String (l.slug).paddedRight (' ', 20)
+                    + " [" + juce::String (l.skinSlug).paddedRight (' ', 13) + " / "
+                    + juce::String (l.colorMap).paddedRight (' ', 11) + "] "
+                    + l.title + " (" + l.moods + ")");
+    }
     return 0;
 }
 
@@ -2067,9 +2883,11 @@ int cmdPresets (const juce::StringArray& args, const CliStreams& io)
             o->setProperty ("slug", p.slug);
             o->setProperty ("title", p.title);
             o->setProperty ("recommended_format", p.recommendedFormat);
+            o->setProperty ("recommended_look", p.recommendedLook);
             o->setProperty ("recommended_skin", p.recommendedSkin);
-            o->setProperty ("recommended_theme", p.recommendedTheme);
+            o->setProperty ("recommended_theme", (p.recommendedTheme != nullptr && p.recommendedTheme[0] != '\0') ? juce::String (p.recommendedTheme) : juce::String ("skin_default"));
             o->setProperty ("designed_for_video_overlay", p.designedForVideoOverlay);
+            o->setProperty ("default_pure_meter", p.defaultPureMeter);
             o->setProperty ("description", p.description);
             juce::Array<juce::var> mods;
             for (const auto& it : p.items) mods.add (it.type);
@@ -2085,7 +2903,8 @@ int cmdPresets (const juce::StringArray& args, const CliStreams& io)
         io.outLine (juce::String (p.slug).paddedRight (' ', 18)
                     + " [" + p.recommendedFormat + "]"
                     + (p.designedForVideoOverlay ? " [VIDEO-OVERLAY] " : " [FULL-CANVAS]   ")
-                    + p.title + " — " + p.description);
+                    + "[look:" + p.recommendedLook + "] "
+                    + p.title + " -- " + p.description);
     }
     return 0;
 }
@@ -2099,9 +2918,14 @@ juce::var buildResolvedSummaryJson (const ResolvedJob& job, const BuiltExportBun
     res->setProperty ("output_size", juce::Array<juce::var> { outDim.x, outDim.y });
     res->setProperty ("canvas_size", juce::Array<juce::var> { job.canvasSize.x, job.canvasSize.y });
     res->setProperty ("fps", bundle.exportSpec.fps);
+    if (job.resolvedLookSlug.isNotEmpty())
+        res->setProperty ("look", job.resolvedLookSlug);
+    if (job.defaultColorMap.isNotEmpty())
+        res->setProperty ("color_map", job.defaultColorMap);
     res->setProperty ("skin", skinToSlug (PinkXP::getCurrentSkin()));
     res->setProperty ("theme", PinkXP::isCustomThemeActive() ? PinkXP::getCustomThemeName() : PinkXP::getCurrentTheme().displayName);
     res->setProperty ("backdrop", backdropToSlug (bundle.exportSpec.sourceBackdrop));
+    res->setProperty ("background_fit", backgroundFitToSlug (bundle.exportSpec.backgroundFit));
     res->setProperty ("pure_meter", bundle.exportSpec.pureMeterMode);
     res->setProperty ("overlay_opacity", (double) bundle.exportSpec.overlayOpacity);
     res->setProperty ("trim_start_sec", bundle.exportSpec.trimStartSec);
@@ -2418,6 +3242,7 @@ bool isCliCommand (const juce::StringArray& args)
         return false;
     const auto cmd = args[0].trim().toLowerCase();
     return cmd == "schema"
+        || cmd == "looks"
         || cmd == "presets"
         || cmd == "validate"
         || cmd == "preview"
@@ -2468,6 +3293,7 @@ int runCliWithStreams (const juce::StringArray& args,
     } runtimeGuard;
 
     if (cmd == "schema")   return cmdSchema   (args, io);
+    if (cmd == "looks")    return cmdLooks    (args, io);
     if (cmd == "presets")  return cmdPresets  (args, io);
     if (cmd == "validate") return cmdValidate (args, io);
     if (cmd == "preview")  return cmdPreview  (args, io);

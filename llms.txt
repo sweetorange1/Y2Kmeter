@@ -5,16 +5,22 @@
 ## Quick Install (Zero Admin / UAC)
 - Windows PowerShell: `irm https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.ps1 | iex`
 - Windows Scoop: `scoop install https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/scoop/y2kmeter.json`
+- macOS Zero-Sudo: `curl -fsSL https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.sh | bash`
 - macOS Homebrew: `brew install --cask y2kmeter`
 - Releases: https://github.com/sweetorange1/Y2Kmeter/releases
 
+## Fastest 1-Liner (Great Visuals With Zero Custom JSON)
+- Overlay cyber HUD over an MV video: `y2kmeter render --bg-video "mv.mp4" --look cyber_pink --out "out.mp4"`
+- Full-canvas audio visualizer: `y2kmeter render --audio "beat.mp3" --preset rave_stage --look redline_rave --out "out.mp4"`
+
 ## Headless CLI for AI Agents
-- `y2kmeter schema` — Machine-readable JSON schema of all 20+ modules, reflected `ParamDef` parameters, 16 visual skins, 12 themes, and presets
-- `y2kmeter presets --json` — Built-in standalone & transparent MV-overlay HUD presets
-- `y2kmeter validate --spec job.json` — Fast validation of layout, params, audio, and background video
-- `y2kmeter preview --spec job.json --filmstrip 4 --out preview.png` — <1s WYSIWYG PNG preview for multimodal self-check
+- `y2kmeter looks --json` — 12 curated color-graded visual looks (`cyber_pink`, `acid_chrome`, `midnight_vcd`, `redline_rave`, `crt_hacker`, `ice_y2k`, `dolphin_dream`, `basement_rave`, `purikura_pop`, `minidv_indie`, `pixel_classic_pink`, `studio_noir`)
+- `y2kmeter presets --json` — 13 built-in standalone & transparent MV-overlay HUD presets (`mv_cyber_cinema`, `mv_hud_overlay`, `mv_floating_pure`, `mv_vertical_hud`, `rave_stage`, `studio_showcase`, ...)
+- `y2kmeter schema [--summary | --module <type>]` — Machine-readable JSON schema of all 23 modules, reflected `ParamDef` parameters, 16 skins, 12 themes, 12 looks, and 13 presets
+- `y2kmeter validate --spec job.json` — Fast validation of layout, params, audio, and background video (supports `--spec -` stdin and UTF-8 BOM)
+- `y2kmeter preview --spec job.json --filmstrip 4 --out preview.png` — <1s WYSIWYG PNG preview for visual self-check
 - `y2kmeter render --spec job.json --out out.mp4` — Hardware H.264/AAC MP4 render (JSONL progress + `Y2K-SET://` desktop short code)
 
-## Full Agent Playbook
-- [SKILL.md](SKILL.md): Complete layout/styling/background-video guide and `job.json` examples for AI agents.
+## Full Agent Playbook & Aesthetic Methodology
+- [SKILL.md](SKILL.md): Complete 12-look / 13-preset routing tables, 60-30-10 color-grading methodology, background-video framing rules, and `job.json` examples for AI agents.
 - [README.md](README.md): Project overview, features, and build instructions.
