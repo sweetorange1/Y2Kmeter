@@ -3319,6 +3319,12 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
     //   · 纯仪表隐藏态：在点击处弹出「解除隐藏模式」（脱离态模块额外附带「删除此模块」）与「导出音乐视频」菜单；
     //   · 常规态脱离浮窗：弹出「删除此模块」与「导出音乐视频」菜单；
     //   · 常规态嵌入模块：弹出"添加模块"菜单。
+    if (panel.usesCustomFramelessChrome())
+        panel.onPopulateBackdropMenu = [safe = juce::Component::SafePointer<ModuleWorkspace> (this)] (juce::PopupMenu& menu)
+        {
+            if (safe != nullptr)
+                safe->addRestoreInterfaceItem (menu);
+        };
     panel.onRightClick = [this](ModulePanel& p, juce::Point<int> localPos)
     {
         const auto screenPos = p.localPointToGlobal (localPos);
@@ -3332,7 +3338,11 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
             showFloatingModuleContextMenu (screenPos, p);
             return;
         }
-        if (isLayoutLocked()) return;
+        if (isLayoutLocked() || minimalMode_)
+        {
+            showRestoreInterfaceMenu (screenPos);
+            return;
+        }
         const auto canvasPos = p.getBounds().getTopLeft() + localPos;
         showAddMenu (screenPos, canvasPos, {}, {}, &p);
     };
@@ -3850,6 +3860,7 @@ void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anch
                                    ModulePanel* sourcePanel)
 {
     juce::PopupMenu m;
+    const bool hasRestore = enabledOnlyTypes.isEmpty() && addRestoreInterfaceItem (m);
     if (sourcePanel && sourcePanel->getModuleType() == ModuleType::milkdrop)
     {
         if (auto* md = dynamic_cast<MilkdropModule*> (sourcePanel))
@@ -3897,6 +3908,12 @@ void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anch
     auto& lfRef            = getLookAndFeel();
     const int menuMinWidth = 160;
     int maxItemW = menuMinWidth;
+    if (hasRestore)
+    {
+        int iw = 0, ih = 0;
+        lfRef.getIdealPopupMenuItemSize (y2k::tr ("Restore Interface"), false, 22, iw, ih);
+        maxItemW = juce::jmax (maxItemW, iw);
+    }
 
     // The menu is asynchronous. Recheck instance limits on commit.
     // ------------------------------------------------------------
@@ -4336,9 +4353,13 @@ void ModuleWorkspace::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 布局锁定态 / 纯仪表隐藏态：禁止任何拖拽/选择/弹菜交互。
-    if (isLayoutLocked())
+    // Keep layout editing locked, but leave a way out of an imported overlay.
+    if (isLayoutLocked() || minimalMode_)
+    {
+        if (e.mods.isPopupMenu())
+            showRestoreInterfaceMenu (e.getScreenPosition());
         return;
+    }
 
     clearVirtuPetFocusVisuals (modules);
     clearMilkdropFocus (modules);
@@ -4716,6 +4737,30 @@ void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
     // backdrop 与 workspace 坐标原点不同：分隔线 x 是 workspace 坐标，平移到本地
     g.addTransform (juce::AffineTransform::translation ((float) -getX(), (float) -getY()));
     owner.paintToolbarBackground (g, getBounds());
+}
+
+bool ModuleWorkspace::addRestoreInterfaceItem (juce::PopupMenu& menu) const
+{
+    if (! onRestoreInterface || ! PinkXP::isInteractiveOverlay (PinkXP::getBackdropMode())
+        || (isWallpaperModeActiveQuery && isWallpaperModeActiveQuery()))
+        return false;
+
+    menu.addItem (y2k::tr ("Restore Interface"), onRestoreInterface);
+    menu.addSeparator();
+    return true;
+}
+
+void ModuleWorkspace::showRestoreInterfaceMenu (juce::Point<int> screenPos)
+{
+    juce::PopupMenu menu;
+    if (! addRestoreInterfaceItem (menu))
+        return;
+
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    auto opts = juce::PopupMenu::Options().withTargetComponent (*this)
+                    .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 })
+                    .withDeletionCheck (*this);
+    menu.showMenuAsync (PinkXP::withFullScreenMenuArea (opts, *this));
 }
 
 void ModuleWorkspace::showPureMeterContextMenu (juce::Point<int> screenPos, ModulePanel* sourcePanel)

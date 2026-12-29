@@ -631,6 +631,7 @@ public:
     void setLastChangedParamFocusHint (const juce::String& hint) { lastChangedParamFocusHint_ = hint; }
     const juce::String& getLastChangedParamFocusHint() const noexcept { return lastChangedParamFocusHint_; }
     std::function<void(ModulePanel&)> onBroughtToFront;
+    std::function<void(juce::PopupMenu&)> onPopulateBackdropMenu; // Winamp and VirtuPet own their context menus.
     std::function<void(ModulePanel&, juce::Point<int> localPos)> onRightClick;  // 右键模块任意位置 → 弹出添加菜单
     std::function<void(ModulePanel&)> onPopOutClicked;  // 弹出/停靠按钮被点击
     // v3.0.1：抬头（标题栏空白区）双击
@@ -1164,6 +1165,9 @@ public:
     std::function<bool()>                     isWallpaperModeActiveQuery;
     std::function<void(bool)>                 onWallpaperModeRequested;
     std::function<void(PinkXP::BackdropMode)> onBackdropModeSelectedFromUi;
+    std::function<void()> onRestoreInterface;
+    bool addRestoreInterfaceItem (juce::PopupMenu& menu) const;
+    void showRestoreInterfaceMenu (juce::Point<int> screenPos);
 
     // 纯仪表隐藏态下右键任意位置回调（由 Editor 订阅 → 在鼠标点击处弹出含解除隐藏/删除脱离模块/导出视频菜单）
     std::function<void(juce::Point<int> screenPos, ModulePanel* sourcePanel)> onPureMeterContextMenuRequested;

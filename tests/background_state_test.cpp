@@ -37,6 +37,11 @@ void testBackgroundPersistence (juce::AudioProcessor::WrapperType wrapper)
 {
     juce::AudioProcessor::setTypeOfNextNewPlugin (wrapper);
     Y2KmeterAudioProcessor processor;
+    // Use the same appearance as getStateInformation/setStateInformation. Each hosted
+    // plug-in has its own UI context, while the standalone app uses the default.
+    check ((processor.editorStyle != nullptr) == (wrapper != juce::AudioProcessor::wrapperType_Standalone),
+           "hosted plugins own a private appearance");
+    const juce::UICallbackContext::Scope styleScope (processor.editorStyle);
     processor.setSavedEditorSize (1440, 900);
     processor.setLayoutLocked (true);
     processor.setSavedLayoutXml ("<PBEQ_Layout><Module id=\"regression\" x=\"800\" y=\"600\" w=\"320\" h=\"160\"/></PBEQ_Layout>");
@@ -104,8 +109,11 @@ int main()
     juce::ScopedJuceInitialiser_GUI initialise;
     PinkXP::ThemeLibrary::instance().setLibraryFile (
         juce::File::getCurrentWorkingDirectory().getChildFile ("background-state-test.themeLibrary.xml"));
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
     testBackgroundPersistence (juce::AudioProcessor::wrapperType_VST3);
+    check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::greenScreen, "VST3 leaves the global backdrop intact");
     testBackgroundPersistence (juce::AudioProcessor::wrapperType_AudioUnit);
+    check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::greenScreen, "AU leaves the global backdrop intact");
     testBackgroundPersistence (juce::AudioProcessor::wrapperType_Standalone);
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     std::printf (failures == 0 ? "ALL_OK\n" : "FAILED: %d checks\n", failures);

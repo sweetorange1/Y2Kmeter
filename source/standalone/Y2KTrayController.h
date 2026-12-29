@@ -93,6 +93,7 @@ public:
 
         std::function<void()>                                        onShowMainWindow;
         std::function<void()>                                        onExitPureMeterMode;
+        std::function<void()>                                        onRestoreInterface;
         std::function<void(bool)>                                    onSetWallpaperMode;
         std::function<void()>                                        onOpenWallpaperConsole;
         std::function<void()>                                        onToggleVisibility;
@@ -476,6 +477,17 @@ private:
 
         juce::PopupMenu menu;
         juce::Component::SafePointer<Y2KTrayController> safeThis (this);
+
+        if (! inWallpaperMode && PinkXP::isInteractiveOverlay (curBackdrop) && callbacks_.onRestoreInterface)
+        {
+            menu.addItem (y2k::tr ("Restore Interface"), [safeThis]
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onRestoreInterface)
+                        fn();
+            });
+            menu.addSeparator();
+        }
 
        #if JUCE_MAC
         // macOS 使用原生菜单栏下拉（NSMenu）：必须通过 PopupMenu::Item::setAction 绑定回调

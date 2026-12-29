@@ -946,6 +946,11 @@ namespace PinkXP
         transparentClickThrough = 3
     };
 
+    inline bool isInteractiveOverlay (BackdropMode mode) noexcept
+    {
+        return mode == BackdropMode::transparent || mode == BackdropMode::greenScreen;
+    }
+
     BackdropMode getBackdropMode() noexcept;
     BackdropMode backdropModeFromInt (int raw) noexcept;
     void         applyBackdropMode (BackdropMode mode);

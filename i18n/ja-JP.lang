@@ -4616,3 +4616,17 @@
 "Peak hold rim" = "ピークホールド外縁"
 "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode." = "レーダーファンモードで減衰する外縁ピークホールド輪郭と外周角度目盛りを表示します。"
 "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "表示スタイル（スクエア・グロー・レーダーファン・テーマ限定）、レーダーファン層・バランスポインター、減衰速度、オートズーム、カラーモード、3バンド個別色は歯車ボタンの中にあります。"
+
+# v3.9.1 - Shared preset background
+"Restore Interface" = "画面を戻す"
+"This preset made the background transparent." = "このプリセットで背景が透明になりました。"
+"This preset turned the background green." = "このプリセットで背景がグリーンになりました。"
+"Right-click a module and choose Restore Interface. Your modules and colors will stay the same." = "モジュールを右クリックし、「画面を戻す」を選んでください。モジュールと配色はそのままです。"
+"How to turn it on" = "有効にする方法"
+"Focus Mode hides the title bar and toolbar." = "集中モードではタイトルバーとツールバーが非表示になります。"
+"On the title bar, choose {0} > {1}." = "タイトルバーで「{0}」>「{1}」を選びます。"
+"Click {0} on the title bar." = "タイトルバーの「{0}」をクリックします。"
+"In a narrow window, open the {0} menu first." = "ウィンドウの幅が狭い場合は、先に「{0}」メニューを開きます。"
+"To let clicks pass through, press Ctrl+P in the main window." = "クリックを背後のウィンドウに通すには、メインウィンドウで Ctrl+P を押します。"
+"Press Esc in the main window or right-click a module and choose {0}." = "メインウィンドウで Esc を押すか、モジュールを右クリックして「{0}」を選びます。"
+"Press Ctrl+P to return to Normal, then Esc to exit Focus Mode." = "Ctrl+P で通常の背景に戻し、Esc で集中モードを終了します。"

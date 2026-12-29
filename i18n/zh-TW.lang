@@ -4616,3 +4616,17 @@
 "Peak hold rim" = "峰值保持外沿"
 "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode." = "在能量扇雷達模式下顯示緩慢回落的峰值保持外沿輪廓與外圈角度刻度。"
 "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "顯示樣式（方塊、輝光、能量扇雷達、主題限定）、能量扇分層與平衡指標、消失速度、自動縮放、配色模式與獨立三頻自訂顏色在齒輪面板裡。"
+
+# v3.9.1 - Shared preset background
+"Restore Interface" = "還原介面"
+"This preset made the background transparent." = "此預設已將背景設為透明。"
+"This preset turned the background green." = "此預設已將背景設為綠幕。"
+"Right-click a module and choose Restore Interface. Your modules and colors will stay the same." = "在任一模組上按右鍵，選擇「還原介面」。目前的模組和配色都會保留。"
+"How to turn it on" = "如何開啟"
+"Focus Mode hides the title bar and toolbar." = "專注模式會隱藏標題列和工具列。"
+"On the title bar, choose {0} > {1}." = "在標題列按一下「{0}」，選擇「{1}」。"
+"Click {0} on the title bar." = "按一下標題列的「{0}」。"
+"In a narrow window, open the {0} menu first." = "視窗較窄時，請先開啟標題列的「{0}」選單。"
+"To let clicks pass through, press Ctrl+P in the main window." = "想讓滑鼠點擊穿透視窗？在主視窗按 Ctrl+P 開啟透明穿底。"
+"Press Esc in the main window or right-click a module and choose {0}." = "在主視窗按 Esc，或在模組上按右鍵，選擇「{0}」。"
+"Press Ctrl+P to return to Normal, then Esc to exit Focus Mode." = "按 Ctrl+P 還原預設背景，再按 Esc 退出專注模式。"

@@ -7284,6 +7284,9 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
 
+    if (onPopulateBackdropMenu)
+        onPopulateBackdropMenu (menu);
+
     const bool locked = isLayoutLockedInHost();
     const bool isWmp  = isUsingWmpFreeformSkin();
 

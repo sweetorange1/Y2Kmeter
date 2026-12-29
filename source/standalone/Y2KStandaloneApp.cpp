@@ -4321,6 +4321,16 @@ private:
            #endif
             restoreMainWindowFromTray();
         };
+        trayCb.onRestoreInterface = [this]()
+        {
+            if (shuttingDown_ || cachedEditor == nullptr || cachedEditor->isMilkdropExportBusy())
+                return;
+            recordDailyUserInteraction();
+            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+                restoreMainWindowFromTray();
+            cachedEditor->restoreInterface();
+            bringMainWindowToForeground();
+        };
         trayCb.onExitPureMeterMode       = [this]()
         {
             recordDailyUserInteraction();
@@ -6132,7 +6142,8 @@ private:
                 if (alive->load (std::memory_order_acquire))
                     handleCtrlPToggleClickThrough (false);
             },
-            clickThroughDialogMuted_);
+            clickThroughDialogMuted_, PinkXP::BackdropMode::transparentClickThrough, nullptr,
+            cachedEditor != nullptr && cachedEditor->isPureMeterLocked());
     }
 
     void toggleMinimizeToTrayPreference()

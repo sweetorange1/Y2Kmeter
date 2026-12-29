@@ -4616,3 +4616,17 @@
 "Peak hold rim" = "피크 홀드 외곽"
 "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode." = "레이더 팬 모드에서 서서히 감쇠하는 외곽 피크 홀드 윤곽선과 외주 각도 눈금을 표시합니다."
 "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "표시 스타일(사각형, 글로우, 레이더 팬, 테마 한정), 레이더 팬 레이어 및 밸런스 포인터, 감쇠 속도, 자동 줌, 컬러 모드 및 3밴드 개별 색상은 톱니바퀴 버튼 안에 있습니다."
+
+# v3.9.1 - Shared preset background
+"Restore Interface" = "화면 복원"
+"This preset made the background transparent." = "이 프리셋을 적용해 배경이 투명해졌습니다."
+"This preset turned the background green." = "이 프리셋을 적용해 배경이 녹색으로 바뀌었습니다."
+"Right-click a module and choose Restore Interface. Your modules and colors will stay the same." = "모듈을 마우스 오른쪽 버튼으로 클릭하고 ‘화면 복원’을 선택하세요. 모듈과 색상은 그대로 유지됩니다."
+"How to turn it on" = "켜는 방법"
+"Focus Mode hides the title bar and toolbar." = "집중 모드에서는 제목 표시줄과 도구 모음이 숨겨집니다."
+"On the title bar, choose {0} > {1}." = "제목 표시줄에서 ‘{0}’ > ‘{1}’ 순으로 선택하세요."
+"Click {0} on the title bar." = "제목 표시줄에서 ‘{0}’ 버튼을 클릭하세요."
+"In a narrow window, open the {0} menu first." = "창이 좁으면 먼저 ‘{0}’ 메뉴를 여세요."
+"To let clicks pass through, press Ctrl+P in the main window." = "클릭을 뒤쪽 창으로 전달하려면 기본 창에서 Ctrl+P를 누르세요."
+"Press Esc in the main window or right-click a module and choose {0}." = "기본 창에서 Esc를 누르거나 모듈을 마우스 오른쪽 버튼으로 클릭하고 ‘{0}’ 항목을 선택하세요."
+"Press Ctrl+P to return to Normal, then Esc to exit Focus Mode." = "Ctrl+P로 일반 배경으로 돌아간 다음 Esc를 눌러 집중 모드를 종료하세요."

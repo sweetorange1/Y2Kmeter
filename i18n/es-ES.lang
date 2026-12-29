@@ -4616,3 +4616,17 @@
 "Peak hold rim" = "Borde de pico sostenido"
 "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode." = "Muestra el contorno exterior de retención de picos con caída suave y las marcas de grados perimetrales en el modo Abanico radar."
 "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "El estilo de visualización (Cuadrado, Brillo, Abanico radar, Exclusivo del tema), las capas y el puntero del abanico, la velocidad de desvanecimiento, el zoom automático, el modo de color y los colores personalizados de 3 bandas están tras el botón de engranaje."
+
+# v3.9.1 - Shared preset background
+"Restore Interface" = "Restaurar interfaz"
+"This preset made the background transparent." = "Este ajuste ha dejado el fondo transparente."
+"This preset turned the background green." = "Este ajuste ha activado el fondo verde."
+"Right-click a module and choose Restore Interface. Your modules and colors will stay the same." = "Haz clic derecho en un módulo y elige «Restaurar interfaz». Se conservarán tus módulos y colores."
+"How to turn it on" = "Cómo activarlo"
+"Focus Mode hides the title bar and toolbar." = "El modo de enfoque oculta la barra de título y la de herramientas."
+"On the title bar, choose {0} > {1}." = "En la barra de título, elige «{0}» > «{1}»."
+"Click {0} on the title bar." = "Haz clic en «{0}» en la barra de título."
+"In a narrow window, open the {0} menu first." = "Si la ventana es estrecha, abre primero el menú «{0}»."
+"To let clicks pass through, press Ctrl+P in the main window." = "Para que los clics atraviesen la ventana, pulsa Ctrl+P en la ventana principal."
+"Press Esc in the main window or right-click a module and choose {0}." = "Pulsa Esc en la ventana principal o haz clic derecho en un módulo y elige «{0}»."
+"Press Ctrl+P to return to Normal, then Esc to exit Focus Mode." = "Pulsa Ctrl+P para volver al fondo normal y luego Esc para salir del modo de enfoque."

@@ -996,11 +996,15 @@ void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
     // 纯仪表隐藏态或独立浮动窗口下右键模块内部任意子组件（如计算器按键、MilkDrop GLView）
     // → 统一透传给 panel.onRightClick（保留 Winamp / VirtuPet 自定义无框模块的专属右键菜单，不干扰 TextEditor）
     if (e.mods.isPopupMenu()
-        && (panel.isMeterOnlyMode() || panel.isFloating())
+        && (panel.isMeterOnlyMode() || panel.isFloating()
+            || (PinkXP::isInteractiveOverlay (PinkXP::getBackdropMode())
+                && panel.hostWorkspace_ != nullptr && panel.hostWorkspace_->onRestoreInterface
+                && ! panel.isComponentInControlDrawer (origin)))
         && ! panel.usesCustomFramelessChrome()
         && panel.onRightClick)
     {
-        if (dynamic_cast<juce::TextEditor*> (origin) == nullptr)
+        if (dynamic_cast<juce::TextEditor*> (origin) == nullptr
+            && origin->findParentComponentOfClass<juce::TextEditor>() == nullptr)
         {
             const auto panelPos = panel.getLocalPoint (origin, e.getPosition());
             panel.onRightClick (panel, panelPos);

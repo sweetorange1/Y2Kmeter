@@ -4616,3 +4616,17 @@
 "Peak hold rim" = "Обод удержания пиков"
 "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode." = "Показывает плавно спадающий внешний контур удержания пиков и угловые деления по периметру в режиме веера."
 "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "Стиль отображения (Квадрат, Свечение, Энергетический веер, Эксклюзив темы), слои веера и указатель баланса, скорость затухания, автозум, цветовой режим и раздельные цвета 3 полос находятся под кнопкой шестерёнки."
+
+# v3.9.1 - Shared preset background
+"Restore Interface" = "Вернуть интерфейс"
+"This preset made the background transparent." = "Этот пресет сделал фон прозрачным."
+"This preset turned the background green." = "Этот пресет включил зелёный фон."
+"Right-click a module and choose Restore Interface. Your modules and colors will stay the same." = "Нажмите правой кнопкой мыши на модуль и выберите «Вернуть интерфейс». Модули и цвета сохранятся."
+"How to turn it on" = "Как включить"
+"Focus Mode hides the title bar and toolbar." = "Режим фокуса скрывает заголовок окна и панель инструментов."
+"On the title bar, choose {0} > {1}." = "В заголовке окна выберите «{0}» > «{1}»."
+"Click {0} on the title bar." = "Нажмите «{0}» в заголовке окна."
+"In a narrow window, open the {0} menu first." = "Если окно узкое, сначала откройте меню «{0}»."
+"To let clicks pass through, press Ctrl+P in the main window." = "Чтобы щелчки проходили сквозь окно, нажмите Ctrl+P в главном окне."
+"Press Esc in the main window or right-click a module and choose {0}." = "Нажмите Esc в главном окне или щёлкните модуль правой кнопкой мыши и выберите «{0}»."
+"Press Ctrl+P to return to Normal, then Esc to exit Focus Mode." = "Нажмите Ctrl+P, чтобы вернуть обычный фон, затем Esc, чтобы выйти из режима фокуса."

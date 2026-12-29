@@ -2,7 +2,7 @@
 
 // ==========================================================
 // ClickThroughNoticeDialog.h
-//   切换「透明穿底模式」时弹出的独立 PinkXP 像素风提示对话框。
+//   专注与背景模式提示。共享预设可以同时改变两者，合并说明还原与手动开启路径。
 //   · 独立顶层 DocumentWindow（setAlwaysOnTop(true)、setOpaque(true)、永不穿透），
 //     即使主窗口与脱离浮窗已进入鼠标穿透态，本弹窗依然可正常点击、拖拽与按 Enter/Esc 关闭；
 //   · 构造时按当前语言字体与文本精确量算 TextLayout 高度，自动适配中英文及 6 套皮肤字号，
@@ -30,13 +30,22 @@ namespace y2k
         ClickThroughNoticeDialog (juce::Rectangle<int> anchorScreenBounds,
                                   std::function<void (bool dontShowAgain)> onDismiss,
                                   std::function<void()> onCtrlP = {},
-                                  bool initialDontShowAgain = false)
-            : juce::DocumentWindow (y2k::tr ("Transparent Click-Through"),
+                                  bool initialDontShowAgain = false,
+                                  PinkXP::BackdropMode mode = PinkXP::BackdropMode::transparentClickThrough,
+                                  std::function<void()> onRestore = {},
+                                  bool focusMode = false)
+            : juce::DocumentWindow (mode == PinkXP::BackdropMode::normal ? y2k::tr ("Focus Mode")
+                                    : mode == PinkXP::BackdropMode::transparent ? y2k::tr ("Transparent Overlay")
+                                    : mode == PinkXP::BackdropMode::greenScreen ? y2k::tr ("Green Screen")
+                                    : y2k::tr ("Transparent Click-Through"),
                                     PinkXP::face,
                                     0,
                                     false /*addToDesktop*/),
               onDismiss_ (std::move (onDismiss)),
-              onCtrlP_   (std::move (onCtrlP))
+              onCtrlP_   (std::move (onCtrlP)),
+              mode_      (mode),
+              focusMode_ (focusMode || mode == PinkXP::BackdropMode::normal),
+              onRestore_ (std::move (onRestore))
         {
             setUsingNativeTitleBar (false);
             setTitleBarHeight (0);
@@ -52,6 +61,10 @@ namespace y2k
             const int w = size.x;
             const int h = size.y;
             setSize (w, h);
+
+            // Offscreen editors and test hosts have no standalone application to own a desktop window.
+            if (juce::JUCEApplicationBase::getInstance() == nullptr)
+                return;
 
             // 定位到主窗口所在单一显示器的工作区中央（严禁跨在双屏接缝中间）
             const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
@@ -75,6 +88,9 @@ namespace y2k
             setLookAndFeel (nullptr);
         }
 
+        PinkXP::BackdropMode getMode() const noexcept { return mode_; }
+        bool showsFocusMode() const noexcept { return focusMode_; }
+
         void closeButtonPressed() override
         {
             dismiss();
@@ -86,15 +102,23 @@ namespace y2k
         }
 
     private:
-        void dismiss()
+        bool isClickThroughNotice() const noexcept
+        {
+            return mode_ == PinkXP::BackdropMode::transparentClickThrough;
+        }
+
+        void dismiss (bool restore = false)
         {
             if (dismissed_)
                 return;
             dismissed_ = true;
             const bool muted = (content_ != nullptr) && content_->isDontShowAgainChecked();
             auto cb = std::move (onDismiss_);
+            auto restoreAction = std::move (onRestore_);
             if (cb)
                 cb (muted);
+            if (restore && restoreAction)
+                restoreAction();
         }
 
         void triggerCtrlP()
@@ -127,6 +151,29 @@ namespace y2k
                 okBtn_.setWantsKeyboardFocus (false);
                 addAndMakeVisible (okBtn_);
 
+                if (! owner_.isClickThroughNotice() && owner_.onRestore_)
+                {
+                    restoreBtn_.setButtonText (y2k::tr ("Restore Interface"));
+                    restoreBtn_.onClick = [this]() { owner_.dismiss (true); };
+                    restoreBtn_.setWantsKeyboardFocus (false);
+                    addAndMakeVisible (restoreBtn_);
+
+                    // Measure the translated controls before wrapping the message.
+                    const int btnH = juce::jmax (26, PinkXP::ui (28));
+                    const int pad = PinkXP::ui (PinkXP::Desktop::enabled() ? 19 : 12);
+                    dontShowBtn_.setSize (1, btnH);
+                    dontShowBtn_.changeWidthToFitText();
+                    okWidth_ = juce::jmax (okWidth_, okBtn_.getBestWidthForHeight (btnH));
+                    restoreWidth_ = juce::jmax (PinkXP::ui (100), restoreBtn_.getBestWidthForHeight (btnH));
+                    const int actionWidth = okWidth_ + restoreWidth_ + 3 * pad;
+                    if (actionWidth + dontShowBtn_.getWidth() + pad > preferredWidth_)
+                    {
+                        // Long labels get a separate checkbox row on compact displays.
+                        extraFooterHeight_ = btnH + PinkXP::ui (4);
+                        preferredWidth_ = juce::jmax (preferredWidth_, actionWidth, dontShowBtn_.getWidth() + 2 * pad);
+                    }
+                }
+
                 closeBtn_.onClick = [this]() { owner_.dismiss(); };
                 addAndMakeVisible (closeBtn_);
             }
@@ -144,18 +191,17 @@ namespace y2k
             juce::Point<int> computeRequiredSize() const
             {
                 if (PinkXP::Desktop::enabled())
-                    return desktopLayout (juce::jmax (440, PinkXP::ui (530))).size;
+                    return desktopLayout (preferredWidth_).size;
 
                 const int pad      = PinkXP::ui (12);
                 const int tbH      = titleHeight();
                 const int btnH     = juce::jmax (26, PinkXP::ui (28));
-                const int footArea = btnH + pad * 2;
+                const int footArea = btnH + pad * 2 + extraFooterHeight_;
                 const int cardPadX = PinkXP::ui (12);
                 const int cardPadY = PinkXP::ui (10);
 
                 // 先按目标宽度排版，再根据实测宽度与高度双轴自适应（彻底防止中文像素字体横/纵向溢出）
-                const int targetW = juce::jmax (440, PinkXP::ui (460));
-                const int initTextW = juce::jmax (220, targetW - pad * 2 - cardPadX * 2 - 4);
+                const int initTextW = juce::jmax (220, preferredWidth_ - pad * 2 - cardPadX * 2 - 4);
                 auto tl = buildNoticeLayout (initTextW);
 
                 const int measuredW = (int) std::ceil (tl.getWidth()) + PinkXP::ui (8);
@@ -180,24 +226,35 @@ namespace y2k
                                            : PinkXP::computeTitleBarCloseButtonBounds (tb));
 
                 const int btnH = juce::jmax (26, PinkXP::ui (28));
-                const int btnW = juce::jmax (92, PinkXP::ui (100));
                 const int footY = getHeight() - pad - btnH;
 
-                okBtn_.setBounds (getWidth() - pad - btnW, footY, btnW, btnH);
-                dontShowBtn_.setBounds (pad, footY, getWidth() - pad * 3 - btnW, btnH);
+                auto row = juce::Rectangle<int> (pad, footY, getWidth() - 2 * pad, btnH);
+                okBtn_.setBounds (row.removeFromRight (okWidth_));
+                if (restoreWidth_ > 0)
+                {
+                    row.removeFromRight (pad);
+                    restoreBtn_.setBounds (row.removeFromRight (restoreWidth_));
+                }
+                if (extraFooterHeight_ > 0)
+                    dontShowBtn_.setBounds (pad, footY - extraFooterHeight_, getWidth() - 2 * pad, btnH);
+                else
+                    dontShowBtn_.setBounds (row.withTrimmedRight (pad));
             }
 
             void paint (juce::Graphics& g) override
             {
                 const auto b = getLocalBounds();
                 const bool glass = PinkXP::Liquid::enabled();
-                const auto title = y2k::tr ("Transparent Click-Through");
+                const auto title = owner_.getName();
                 auto tb = b.withHeight (titleHeight());
                 if (PinkXP::Desktop::enabled())
                 {
                     paintDesktop (g, b, tb, title);
                     return;
                 }
+                const bool showShortcut = owner_.isClickThroughNotice();
+                const auto shortcut = tb.withRight (closeBtn_.getX() - PinkXP::ui (PinkXP::Paper::enabled() ? 10 : 9))
+                    .removeFromRight (showShortcut ? PinkXP::ui (72) : 0).reduced (0, PinkXP::ui (5));
                 if (PinkXP::Paper::enabled())
                 {
                     using namespace PinkXP;
@@ -209,13 +266,15 @@ namespace y2k
                     const auto mark = tb.withSizeKeepingCentre (ui (12), ui (12)).withX (ui (12));
                     g.setColour (Paper::accent());
                     g.fillRect (mark);
-                    const auto shortcut = tb.withRight (closeBtn_.getX() - ui (10))
-                        .removeFromRight (ui (72)).reduced (0, ui (5));
-                    g.setColour (Paper::ruleColour());
-                    g.drawRect (shortcut);
+                    if (showShortcut)
+                    {
+                        g.setColour (Paper::ruleColour());
+                        g.drawRect (shortcut);
+                        g.setColour (Paper::textColour());
+                        g.setFont (getNoteFont (10.f, juce::Font::bold));
+                        g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
+                    }
                     g.setColour (Paper::textColour());
-                    g.setFont (getNoteFont (10.f, juce::Font::bold));
-                    g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
                     SymbolGlyphs::drawText (g, title, tb.withTrimmedLeft (ui (32))
                         .withRight (shortcut.getX() - ui (7)), juce::Justification::centredLeft,
                         SymbolGlyphs::getFont (title, 11.f, juce::Font::bold));
@@ -226,12 +285,14 @@ namespace y2k
                     // remain readable even when the desktop has no backplates.
                     PinkXP::Liquid::drawDeckShell (g, b, tb.getHeight(), PinkXP::face, PinkXP::accent2);
                     PinkXP::Liquid::drawMark (g, tb.withTrimmedLeft (PinkXP::ui (10)).withWidth (PinkXP::ui (16)));
-                    const auto shortcut = tb.withRight (closeBtn_.getX() - PinkXP::ui (9))
-                        .removeFromRight (PinkXP::ui (72)).reduced (0, PinkXP::ui (5));
-                    PinkXP::Liquid::drawControl (g, shortcut, PinkXP::btnFace, false, false);
+                    if (showShortcut)
+                    {
+                        PinkXP::Liquid::drawControl (g, shortcut, PinkXP::btnFace, false, false);
+                        g.setColour (PinkXP::Liquid::textColour());
+                        g.setFont (PinkXP::getFont (10.f, juce::Font::bold));
+                        g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
+                    }
                     g.setColour (PinkXP::Liquid::textColour());
-                    g.setFont (PinkXP::getFont (10.f, juce::Font::bold));
-                    g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
                     PinkXP::SymbolGlyphs::drawText (g, title, tb.withTrimmedLeft (PinkXP::ui (31))
                         .withRight (shortcut.getX() - PinkXP::ui (8)), juce::Justification::centredLeft,
                         PinkXP::SymbolGlyphs::getFont (title, 11.f, juce::Font::bold));
@@ -239,13 +300,14 @@ namespace y2k
                 else if (PinkXP::Millennium::enabled())
                 {
                     y2k::ui::popup::drawFrame (g, b);
-                    const auto shortcut = tb.withRight (closeBtn_.getX() - PinkXP::ui (9))
-                        .removeFromRight (PinkXP::ui (72)).reduced (0, PinkXP::ui (5));
                     y2k::ui::popup::drawTitle (g, tb, title, 11.f, shortcut.getX());
-                    PinkXP::Millennium::drawKey (g, shortcut, PinkXP::btnFace, PinkXP::Millennium::Relief::raised);
-                    g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
-                    g.setFont (PinkXP::getFont (10.f, juce::Font::bold));
-                    g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
+                    if (showShortcut)
+                    {
+                        PinkXP::Millennium::drawKey (g, shortcut, PinkXP::btnFace, PinkXP::Millennium::Relief::raised);
+                        g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+                        g.setFont (PinkXP::getFont (10.f, juce::Font::bold));
+                        g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
+                    }
                 }
                 else
                 {
@@ -258,7 +320,7 @@ namespace y2k
                 // 中间说明凹槽卡片（高度由 computeRequiredHeight 精确预留，中英文零溢出）
                 const int pad      = PinkXP::ui (12);
                 const int btnH     = juce::jmax (26, PinkXP::ui (28));
-                const int footArea = btnH + pad * 2;
+                const int footArea = btnH + pad * 2 + extraFooterHeight_;
                 const auto card = b.withTrimmedTop (tb.getBottom() + 1 + pad)
                                    .withTrimmedBottom (footArea)
                                    .reduced (pad, 0);
@@ -308,7 +370,7 @@ namespace y2k
             {
                 const auto mods = key.getModifiers();
                 const int  code = key.getKeyCode();
-                if (mods.isCtrlDown() && ! mods.isAltDown() && ! mods.isShiftDown()
+                if (owner_.isClickThroughNotice() && mods.isCtrlDown() && ! mods.isAltDown() && ! mods.isShiftDown()
                     && (code == 'P' || code == 'p'))
                 {
                     owner_.triggerCtrlP();
@@ -332,17 +394,21 @@ namespace y2k
 
             enum class Section { full, lead, instructions };
 
-            static juce::TextLayout buildNoticeLayout (int maxWidth, Section part = Section::full)
+            juce::TextLayout buildNoticeLayout (int maxWidth, Section part = Section::full) const
             {
-                const auto leadStr = y2k::tr ("Click-Through Mode is active. Mouse clicks now pass straight through Y2Kmeter to windows underneath.");
+                using Mode = PinkXP::BackdropMode;
+                const auto mode = owner_.getMode();
+                juce::StringArray summary;
+                if (mode == Mode::transparent)
+                    summary.add (y2k::tr ("This preset made the background transparent."));
+                else if (mode == Mode::greenScreen)
+                    summary.add (y2k::tr ("This preset turned the background green."));
+                else if (mode == Mode::transparentClickThrough)
+                    summary.add (y2k::tr ("Click-Through Mode is active. Mouse clicks now pass straight through Y2Kmeter to windows underneath."));
+                if (owner_.showsFocusMode())
+                    summary.add (y2k::tr ("Focus Mode hides the title bar and toolbar."));
+                const auto leadStr = summary.joinIntoString (" ");
                 const auto headStr = y2k::tr ("How to switch back:");
-               #if JUCE_MAC
-                // macOS 不向用户暴露系统托盘切回途径，仅保留 Ctrl+P 一条方法
-                const auto tip1Str = y2k::tr ("Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back.");
-               #else
-                const auto tip1Str = y2k::tr ("1. Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back.");
-                const auto tip2Str = y2k::tr ("2. Right-click the system tray icon -> Backdrop Mode.");
-               #endif
 
                 const bool spacious = PinkXP::Liquid::enabled() || PinkXP::Paper::enabled();
                 const auto bodyInk = part != Section::full ? PinkXP::Desktop::bodyInk()
@@ -353,7 +419,7 @@ namespace y2k
                 const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, spacious ? 11.f : 9.0f, juce::Font::bold);
 
                 juce::AttributedString as;
-                as.setLineSpacing ((float) PinkXP::ui (part == Section::instructions ? 7 : 3));
+                as.setLineSpacing ((float) PinkXP::ui (part == Section::instructions ? 4 : 3));
                 as.setJustification (juce::Justification::topLeft);
                 as.setWordWrap (juce::AttributedString::byWord);
 
@@ -371,12 +437,36 @@ namespace y2k
                         appendLine (leadStr + "\n\n", bodyFont, bodyInk);
                         appendLine (headStr + "\n", boldFont, headInk);
                     }
-                   #if JUCE_MAC
-                    appendLine (tip1Str, bodyFont, bodyInk);
-                   #else
-                    appendLine (tip1Str + "\n", bodyFont, bodyInk);
-                    appendLine (tip2Str, bodyFont, bodyInk);
-                   #endif
+                    if (mode == Mode::normal)
+                        appendLine (y2k::trf ("Press Esc in the main window or right-click a module and choose {0}.",
+                                               y2k::tr ("Exit Focus Mode")), bodyFont, bodyInk);
+                    else if (! owner_.isClickThroughNotice())
+                        appendLine (y2k::tr ("Right-click a module and choose Restore Interface. Your modules and colors will stay the same."), bodyFont, bodyInk);
+                    else if (owner_.showsFocusMode())
+                        appendLine (y2k::tr ("Press Ctrl+P to return to Normal, then Esc to exit Focus Mode."), bodyFont, bodyInk);
+                    else
+                    {
+                       #if JUCE_MAC
+                        appendLine (y2k::tr ("Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back."), bodyFont, bodyInk);
+                       #else
+                        appendLine (y2k::tr ("1. Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back.") + "\n", bodyFont, bodyInk);
+                        appendLine (y2k::tr ("2. Right-click the system tray icon -> Backdrop Mode."), bodyFont, bodyInk);
+                       #endif
+                    }
+
+                    // Keep the paths in sync with the translated title bar and menu labels.
+                    appendLine ("\n\n" + y2k::tr ("How to turn it on") + "\n", boldFont, headInk);
+                    juce::StringArray steps;
+                    if (mode != Mode::normal)
+                        steps.add (y2k::trf ("On the title bar, choose {0} > {1}.",
+                                             y2k::tr ("Background"), owner_.getName()));
+                    if (owner_.showsFocusMode())
+                        steps.add (y2k::trf ("Click {0} on the title bar.", y2k::tr ("Focus")));
+                    steps.add (y2k::trf ("In a narrow window, open the {0} menu first.", y2k::tr ("Interface")));
+                    // Shared setups preserve mouse input. Click-through is always an explicit choice.
+                    if (mode == Mode::transparent)
+                        steps.add (y2k::tr ("To let clicks pass through, press Ctrl+P in the main window."));
+                    appendLine (steps.joinIntoString ("\n"), bodyFont, bodyInk);
                 }
 
                 juce::TextLayout tl;
@@ -391,7 +481,7 @@ namespace y2k
                 juce::TextLayout lead, instructions;
             };
 
-            static DesktopLayout desktopLayout (int width)
+            DesktopLayout desktopLayout (int width) const
             {
                 using PinkXP::ui;
                 const int pad = ui (19), iconSpace = ui (70), groupInset = ui (16);
@@ -406,7 +496,7 @@ namespace y2k
                 layout.groupBox = { pad, layout.leadArea.getBottom() + ui (20), width - 2 * pad,
                                     juce::jmax (ui (80), ui (34) + textHeight) };
                 layout.instructionsArea = layout.groupBox.reduced (groupInset, 0).withTrimmedTop (ui (20));
-                layout.size = { width, layout.groupBox.getBottom() + pad * 2 + juce::jmax (26, ui (28)) };
+                layout.size = { width, layout.groupBox.getBottom() + pad * 2 + juce::jmax (26, ui (28)) + extraFooterHeight_ };
                 return layout;
             }
 
@@ -481,7 +571,11 @@ namespace y2k
 
             ClickThroughNoticeDialog& owner_;
             NoticeCheck               dontShowBtn_;
-            NoticeOK                  okBtn_;
+            NoticeOK                  okBtn_, restoreBtn_;
+            int                       preferredWidth_ = juce::jmax (440, PinkXP::ui (PinkXP::Desktop::enabled() ? 530 : 460));
+            int                       extraFooterHeight_ = 0;
+            int                       okWidth_ = juce::jmax (92, PinkXP::ui (100));
+            int                       restoreWidth_ = 0;
             PinkXP::TitleBarCloseButton closeBtn_;
             juce::ComponentDragger    dragger_;
             bool                      dragging_ = false;
@@ -490,6 +584,9 @@ namespace y2k
         Content* content_ = nullptr;
         std::function<void (bool)> onDismiss_;
         std::function<void()>      onCtrlP_;
+        const PinkXP::BackdropMode mode_;
+        const bool                 focusMode_;
+        std::function<void()>      onRestore_;
         bool dismissed_ = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ClickThroughNoticeDialog)

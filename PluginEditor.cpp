@@ -82,6 +82,7 @@
 #include "source/steam/Y2KWorkshop.h"
 #include "source/ui/WorkshopBrowserWindow.h"
 #include "source/ui/ShortCodeInputDialog.h"
+#include "source/standalone/ClickThroughNoticeDialog.h"
 #include "source/ui/ShareCardDialog.h"
 #include "source/preset/DeskShortCode.h"
 #include "source/preset/Y2KWorkshopWeb.h"
@@ -5319,8 +5320,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.9.0 debug"
-                                                                               : "v3.9.0"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.9.1 debug"
+                                                                               : "v3.9.1"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -5365,7 +5366,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.9.0";
+        const juce::String versionBase = "v3.9.1";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -6794,6 +6795,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 4.1) chrome 可见性变化（Hide/Show 按钮 / 右键菜单 / Esc / 托盘 / 启动恢复）→ 进入/退出纯仪表隐藏态
     workspace->onChromeVisibleChanged = [this](bool visible)
     {
+        if (presetBackdropNotice_ && presetBackdropNotice_->showsFocusMode() != isPureMeterLocked())
+            presetBackdropNotice_.reset();
         setAutoHideMode (! visible);
         refreshOnboardingCoachDescriptor();
         RequestGlFrame();
@@ -6810,6 +6813,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (onWallpaperModeRequested)
             onWallpaperModeRequested (wantWallpaper);
     };
+    if (! isPluginHost)
+        workspace->onRestoreInterface = [safe = juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> (this)]
+        {
+            if (safe != nullptr)
+                safe->restoreInterface();
+        };
+
     workspace->onBackdropModeSelectedFromUi = [this] (PinkXP::BackdropMode mode)
     {
         if (onSelectBackdropFromEditorUi)
@@ -6927,6 +6937,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     MilkdropTintPass::refreshActiveThemeGradeFromUi();
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
+        if (presetBackdropNotice_ && presetBackdropNotice_->getMode() != PinkXP::getBackdropMode())
+            presetBackdropNotice_.reset();
+
         if (PinkXP::isSkinVariantChange())
         {
             layoutTitleTools();
@@ -7549,6 +7562,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     steamResidentHandoffDialog_.reset();
     obsGuideDialog_.reset();
     shareCardDialog_.reset();
+    presetBackdropNotice_.reset();
     shortCodeInputDialog_.reset();
     exportVideoDialog_.reset();
     {
@@ -11581,7 +11595,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.9.0";
+        const juce::String versionBase = "v3.9.1";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -14366,6 +14380,7 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
         }
 
         mainWindowHiddenInTray_ = true;
+        presetBackdropNotice_.reset();
         refreshTitlePlayback();
         if (appearancePanel) appearancePanel->dismiss();
         if (globalSettings) globalSettings->dismiss();
@@ -15462,6 +15477,8 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildPureMeterContextMenu (ModuleP
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    if (workspace)
+        workspace->addRestoreInterfaceItem (menu);
     menu.addItem (1, y2k::tr ("Exit Focus Mode   [Esc]"));
 
     const bool canRemoveFloating = (sourcePanel != nullptr
@@ -15491,6 +15508,8 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildFloatingModuleContextMenu (Mo
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    if (workspace)
+        workspace->addRestoreInterfaceItem (menu);
     if (sourcePanel.isFloating() && findFloatingWindowFor (&sourcePanel) != nullptr)
         menu.addItem (4, y2k::tr ("Remove This Module"));
 
@@ -16358,6 +16377,12 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
         showPureMeterContextMenu (e.getScreenPosition());
         return;
     }
+    if (! isPluginHost && e.mods.isPopupMenu() && workspace
+        && PinkXP::isInteractiveOverlay (PinkXP::getBackdropMode()))
+    {
+        workspace->showRestoreInterfaceMenu (e.getScreenPosition());
+        return;
+    }
     // 插件宿主模式：不处理右侧按钮（因为根本没画）和窗口拖拽（宿主负责），
     //   但允许"标题文字"点击打开官网。其他区域点击继续冒泡给子组件。
     if (isPluginHost)
@@ -17066,6 +17091,23 @@ void Y2KmeterAudioProcessorEditor::setChromeVisible (bool shouldBeVisible)
         workspace->setChromeVisible (shouldBeVisible);
         RequestGlFrame();
     }
+}
+
+void Y2KmeterAudioProcessorEditor::restoreInterface()
+{
+    if (isPluginHost || editorBeingDestructed || wallpaperModeActive_ || isMilkdropExportBusy()
+        || PinkXP::isClickThroughBackdrop())
+        return;
+
+    // Focus is independent of the background. Keep the layout, colours and overlay preferences.
+    if (PinkXP::isInteractiveOverlay (PinkXP::getBackdropMode()))
+    {
+        if (onSelectBackdropFromEditorUi)
+            onSelectBackdropFromEditorUi (PinkXP::BackdropMode::normal);
+        else
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
+    setChromeVisible (true);
 }
 
 void Y2KmeterAudioProcessorEditor::relaxWindowResizeLimits()
@@ -22449,6 +22491,8 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
     }
 
     // 1) Apply color palette / skin (for Full Setup or Palette)
+    const auto previousBackdrop = PinkXP::getBackdropMode();
+    const bool wasFocused = isPureMeterLocked();
     if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
         applyThemeSnippet (pkg.theme);
 
@@ -22642,8 +22686,57 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
     workspace->showStatusToast (toastMsg);
     if (hasLayoutOrFloating && pkg.kind != y2k::preset::PresetKind::paletteOnly)
         workspace->showPresetRestoreBanner (activePresetDisplayName_);
+
+    const auto backdrop = PinkXP::getBackdropMode();
+    // Layout-only packages can enter Focus without changing the background. Show one
+    // guide for the resulting combination, never two competing top-level windows.
+    const bool enteredFocus = ! wasFocused && isPureMeterLocked();
+    const bool enteredOverlay = previousBackdrop != backdrop && PinkXP::isInteractiveOverlay (backdrop);
+    if (! isPluginHost && ! PinkXP::isClickThroughBackdrop() && (enteredFocus || enteredOverlay))
+        queuePresetBackdropNotice (backdrop);
     repaint();
     return true;
+}
+
+void Y2KmeterAudioProcessorEditor::queuePresetBackdropNotice (PinkXP::BackdropMode mode)
+{
+    // Let the short-code dialog close and the Workshop window finish coming to the front.
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safe (this);
+    juce::MessageManager::callAsync ([safe, mode, focus = isPureMeterLocked(), generation = workshopApplyGeneration_]
+    {
+        auto* ed = safe.getComponent();
+        if (! ed || ed->editorBeingDestructed || ed->workshopApplyGeneration_ != generation
+            || ed->wallpaperModeActive_ || ed->mainWindowHiddenInTray_ || ed->isMilkdropExportBusy()
+            || PinkXP::getBackdropMode() != mode || ed->isPureMeterLocked() != focus || ed->presetBackdropNotice_
+            || y2k::prefs::getBool ("presetBackdropHintMuted", false))
+            return;
+
+        const auto anchor = ed->getScreenBounds();
+        ed->presetBackdropNotice_ = std::make_unique<y2k::ClickThroughNoticeDialog> (
+            anchor,
+            [safe] (bool muted)
+            {
+                if (muted)
+                    y2k::prefs::setBool ("presetBackdropHintMuted", true);
+                if (safe == nullptr)
+                    return;
+                juce::Component::SafePointer<juce::Component> notice (safe->presetBackdropNotice_.get());
+                juce::MessageManager::callAsync ([safe, notice]
+                {
+                    if (safe != nullptr && notice != nullptr && safe->presetBackdropNotice_.get() == notice.getComponent())
+                        safe->presetBackdropNotice_.reset();
+                });
+            },
+            nullptr, false, mode,
+            [safe, mode, focus]
+            {
+                juce::MessageManager::callAsync ([safe, mode, focus]
+                {
+                    if (safe != nullptr && PinkXP::getBackdropMode() == mode && safe->isPureMeterLocked() == focus)
+                        safe->restoreInterface();
+                });
+            }, focus);
+    });
 }
 
 #if JUCE_MAC
@@ -24708,6 +24801,7 @@ void Y2KmeterAudioProcessorEditor::setVideoExportBusyLockVisual (bool locked)
         }
         closeObsGuideDialog();
         closeShareCardDialog();
+        presetBackdropNotice_.reset();
         shortCodeInputDialog_.reset();
         if (workshopWindow_ != nullptr && workshopWindow_->isVisible())
             workshopWindow_->setVisible (false);

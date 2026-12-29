@@ -4616,3 +4616,17 @@
 "Peak hold rim" = "Borda de pico mantido"
 "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode." = "Exibe o contorno externo de retenção de picos com decaimento suave e as marcações angulares no modo Leque radar."
 "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "O estilo de exibição (Quadrado, Brilho, Leque radar, Exclusivo do tema), camadas e ponteiro do leque, velocidade de desvanecimento, zoom automático, modo de cor e cores personalizadas de 3 bandas ficam no botão de engrenagem."
+
+# v3.9.1 - Shared preset background
+"Restore Interface" = "Restaurar interface"
+"This preset made the background transparent." = "Este preset deixou o fundo transparente."
+"This preset turned the background green." = "Este preset ativou o fundo verde."
+"Right-click a module and choose Restore Interface. Your modules and colors will stay the same." = "Clique com o botão direito em um módulo e escolha “Restaurar interface”. Seus módulos e cores serão mantidos."
+"How to turn it on" = "Como ativar"
+"Focus Mode hides the title bar and toolbar." = "O modo foco oculta a barra de título e a barra de ferramentas."
+"On the title bar, choose {0} > {1}." = "Na barra de título, escolha “{0}” > “{1}”."
+"Click {0} on the title bar." = "Clique em “{0}” na barra de título."
+"In a narrow window, open the {0} menu first." = "Se a janela estiver estreita, abra primeiro o menu “{0}”."
+"To let clicks pass through, press Ctrl+P in the main window." = "Para deixar os cliques passarem pela janela, pressione Ctrl+P na janela principal."
+"Press Esc in the main window or right-click a module and choose {0}." = "Pressione Esc na janela principal ou clique com o botão direito em um módulo e escolha “{0}”."
+"Press Ctrl+P to return to Normal, then Esc to exit Focus Mode." = "Pressione Ctrl+P para voltar ao fundo normal e depois Esc para sair do modo foco."

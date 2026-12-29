@@ -32,6 +32,7 @@
 #include "source/ui/modules/LiquidChromeModule.h"
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/RecorderModule.h"
+#include "source/standalone/ClickThroughNoticeDialog.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
@@ -610,6 +611,229 @@ namespace
         tmpCache.deleteRecursively();
     }
 
+   #if JUCE_WINDOWS
+    void testPresetBackdropRecovery (Y2KmeterAudioProcessorEditor& editor)
+    {
+        using Mode = PinkXP::BackdropMode;
+        using Notice = y2k::ClickThroughNoticeDialog;
+        auto& ws = *editor.getWorkspace();
+        auto findNotice = []() -> Notice*
+        {
+            // Drain queued JUCE callbacks, including the deferred close after a button click.
+            MSG msg {};
+            for (int i = 0; i < 256 && PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE); ++i)
+            {
+                TranslateMessage (&msg);
+                DispatchMessageW (&msg);
+            }
+            for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+                if (auto* dialog = dynamic_cast<Notice*> (juce::TopLevelWindow::getTopLevelWindow (i)))
+                    return dialog;
+            return nullptr;
+        };
+        const auto restoreLabel = y2k::tr ("Restore Interface");
+        auto firstAction = [&] (const juce::PopupMenu& menu) -> std::function<void()>
+        {
+            juce::PopupMenu::MenuItemIterator items (menu);
+            if (items.next() && items.getItem().text == restoreLabel)
+                return items.getItem().action;
+            return {};
+        };
+        auto click = [] (Notice* dialog, const juce::String& label)
+        {
+            if (dialog != nullptr)
+                for (auto* c : dialog->getContentComponent()->getChildren())
+                    if (auto* b = dynamic_cast<juce::Button*> (c); b && b->getButtonText() == label)
+                    {
+                        b->triggerClick();
+                        return true;
+                    }
+            return false;
+        };
+
+        PinkXP::applyBackdropMode (Mode::normal);
+        y2k::prefs::setBool ("presetBackdropHintMuted", false);
+        auto pkg = makeRichSamplePackage();
+        pkg.floatingTree = {};
+        pkg.chromeHidden = true;
+        pkg.theme.isCustom = false;
+        pkg.theme.themeId = (int) PinkXP::ThemeId::cyberLilac;
+        pkg.theme.skinId = (int) PinkXP::SkinId::pinkXP;
+        juce::String err;
+        const auto encoded = y2k::preset::encodeDeskShortCode (pkg);
+        expect (encoded.ok && editor.applyDeskShortCodeText (encoded.code, &err), "Apply transparent short code " + err);
+        auto* notice = findNotice();
+        expect (notice && notice->getMode() == Mode::transparent && notice->showsFocusMode()
+                && ! editor.isChromeVisible(), "Short code opens one combined transparent and Focus guide");
+        if (notice)
+            saveShot (getShotDir(), "04_transparent.png", notice->getContentComponent()->createComponentSnapshot (notice->getContentComponent()->getLocalBounds()));
+        expect ((bool) firstAction (editor.buildPureMeterContextMenu()), "Focus menu starts with Restore Interface");
+        const auto count = ws.getNumModules();
+        const auto theme = PinkXP::getCurrentThemeId();
+        const auto opacity = PinkXP::getTransparentOpacity();
+        expect (click (notice, restoreLabel), "Notice has a working Restore Interface button");
+        expect (! findNotice() && PinkXP::getBackdropMode() == Mode::normal && editor.isChromeVisible()
+                && ws.getNumModules() == count && count > 0 && PinkXP::getCurrentThemeId() == theme
+                && PinkXP::getTransparentOpacity() == opacity, "Restore exits both overlay and Focus while keeping the preset");
+
+        pkg.chromeHidden = false;
+        pkg.theme.backdropHint = "green_screen";
+        y2k::preset::ApplyOptions opts;
+        opts.workshopItemCode = "W42";
+        expect (editor.applyWorkshopPresetPackage (pkg, err, opts), "Apply green Workshop setup " + err);
+        notice = findNotice();
+        expect (notice && notice->getMode() == Mode::greenScreen && ! notice->showsFocusMode()
+                && editor.isChromeVisible(), "Green screen opens its own guide");
+        if (notice)
+            saveShot (getShotDir(), "05_green.png", notice->getContentComponent()->createComponentSnapshot (notice->getContentComponent()->getLocalBounds()));
+        expect (click (notice, y2k::tr ("Got it")) && ! findNotice() && PinkXP::isGreenScreenBackdrop(),
+                "Got it keeps the applied backdrop");
+        expect (editor.applyWorkshopPresetPackage (pkg, err, opts) && ! findNotice(),
+                "An unchanged green backdrop does not show a duplicate guide");
+        editor.applyLayoutLocked (true);
+        juce::PopupMenu menu;
+        expect (ws.addRestoreInterfaceItem (menu), "Locked canvas allows a recovery action");
+        if (auto* module = ws.getModule (0))
+            expect ((bool) firstAction (editor.buildFloatingModuleContextMenu (*module)), "Detached menu starts with Restore Interface");
+        if (auto restore = firstAction (menu))
+            restore();
+        expect (editor.isLayoutLocked() && PinkXP::getBackdropMode() == Mode::normal
+                && editor.getActiveWorkshopItemId() == "W42" && ws.getNumModules() == count,
+                "Menu restore keeps the lock, Workshop identity and modules");
+        editor.applyLayoutLocked (false);
+        juce::PopupMenu normal;
+        expect (! ws.addRestoreInterfaceItem (normal), "No overlay action in normal mode");
+
+        auto focus = pkg;
+        focus.chromeHidden = true;
+        focus.theme.backdropHint = "normal";
+        const auto focusCode = y2k::preset::encodeDeskShortCode (focus);
+        expect (focusCode.ok && editor.applyDeskShortCodeText (focusCode.code, &err), "Apply Focus short code " + err);
+        notice = findNotice();
+        expect (notice && notice->getMode() == Mode::normal && notice->showsFocusMode()
+                && ! editor.isChromeVisible(), "Focus alone opens a guide on a normal background");
+        if (notice)
+            saveShot (getShotDir(), "06_focus.png", notice->getContentComponent()->createComponentSnapshot (notice->getContentComponent()->getLocalBounds()));
+        expect (click (notice, restoreLabel) && ! findNotice() && editor.isChromeVisible()
+                && PinkXP::getBackdropMode() == Mode::normal && ws.getNumModules() == count,
+                "Direct restore exits Focus without replacing the shared layout");
+
+        focus.kind = y2k::preset::PresetKind::layoutOnly;
+        focus.theme.backdropHint = "green_screen"; // Layout-only must ignore the theme.
+        expect (editor.applyWorkshopPresetPackage (focus, err, opts), "Apply Focus-only Workshop layout " + err);
+        notice = findNotice();
+        expect (notice && notice->getMode() == Mode::normal && notice->showsFocusMode()
+                && ! editor.isChromeVisible(), "A layout-only Workshop import guides Focus independently of theme");
+        expect (click (notice, restoreLabel) && ! findNotice() && editor.isChromeVisible()
+                && PinkXP::getBackdropMode() == Mode::normal && editor.getActiveWorkshopItemId() == "W42",
+                "Direct restore from Focus keeps the Workshop item");
+
+        focus.kind = y2k::preset::PresetKind::fullSetup;
+        expect (editor.applyWorkshopPresetPackage (focus, err, opts), "Apply green Workshop setup with Focus " + err);
+        notice = findNotice();
+        expect (notice && notice->getMode() == Mode::greenScreen && notice->showsFocusMode()
+                && ! editor.isChromeVisible(), "A green screen and Focus share one recovery guide");
+        expect (click (notice, restoreLabel) && ! findNotice() && editor.isChromeVisible()
+                && PinkXP::getBackdropMode() == Mode::normal, "Direct restore exits green screen and Focus together");
+
+        pkg.kind = y2k::preset::PresetKind::paletteOnly;
+        expect (editor.applyWorkshopPresetPackage (pkg, err, opts), "Palette-only green backdrop accepted");
+        notice = findNotice();
+        expect (click (notice, y2k::tr ("Don't show again")), "Opt-out is available");
+        notice = findNotice();
+        expect (click (notice, y2k::tr ("Got it")) && ! findNotice()
+                && y2k::prefs::getBool ("presetBackdropHintMuted", false), "Opt-out survives dismissal");
+        expect (editor.applyDeskShortCodeText (encoded.code, &err) && ! findNotice()
+                && PinkXP::getBackdropMode() == Mode::transparent, "Opt-out works across both preset entry points");
+        y2k::prefs::setBool ("presetBackdropHintMuted", false);
+        PinkXP::applyBackdropMode (Mode::transparentClickThrough);
+        juce::PopupMenu passThrough;
+        expect (! ws.addRestoreInterfaceItem (passThrough) && ! findNotice(), "Click-through keeps its own recovery path");
+        // Capture only the live theme so this round trip does not read or bundle the user's desktop assets.
+        const auto shared = editor.captureCurrentWorkshopPreset (y2k::preset::PresetKind::paletteOnly, "Click-through", false);
+        const auto sharedCode = y2k::preset::encodeDeskShortCode (shared);
+        expect (shared.theme.backdropHint == "transparent" && sharedCode.ok,
+                "Sharing a click-through desktop downgrades it to interactive transparency");
+        PinkXP::applyBackdropMode (Mode::normal);
+        editor.setChromeVisible (true);
+        expect (editor.applyDeskShortCodeText (sharedCode.code, &err), "Import a click-through user's short code " + err);
+        notice = findNotice();
+        expect (notice && notice->getMode() == Mode::transparent && ! notice->showsFocusMode()
+                && PinkXP::getBackdropMode() == Mode::transparent, "Imported transparency remains clickable with a restore guide");
+        expect (click (notice, restoreLabel) && ! findNotice() && PinkXP::getBackdropMode() == Mode::normal,
+                "Restore the interactive transparent backdrop");
+        expect (editor.applyDeskShortCodeText (encoded.code, &err), "Queue another overlay guide");
+        editor.restoreInterface();
+        expect (! findNotice(), "Restoring before the async callback suppresses a stale guide");
+        expect (editor.applyDeskShortCodeText (focusCode.code, &err), "Queue a Focus-only guide");
+        editor.restoreInterface();
+        expect (! findNotice() && editor.isChromeVisible(), "Leaving Focus before dispatch cancels the pending guide");
+    }
+   #endif
+
+    void captureBackdropNotices (const juce::File& dir)
+    {
+        if (dir == juce::File{})
+            return;
+        const auto lang = y2k::i18n::getCurrentLanguageCode();
+        const auto skin = PinkXP::getCurrentSkin();
+        const auto scale = PinkXP::uiScale();
+        using Mode = PinkXP::BackdropMode;
+        using Skin = PinkXP::SkinId;
+        struct Scenario { Mode mode; bool focus; const char* name; };
+        constexpr Scenario scenarios[] {
+            { Mode::normal,                  true,  "focus" },
+            { Mode::transparent,             false, "transparent" },
+            { Mode::greenScreen,             false, "green" },
+            { Mode::transparentClickThrough, false, "clickthrough" },
+            { Mode::transparent,             true,  "transparent-focus" },
+            { Mode::greenScreen,             true,  "green-focus" },
+            { Mode::transparentClickThrough, true,  "clickthrough-focus" }
+        };
+        for (auto code : { "zh-CN", "en", "zh-TW", "ko-KR", "ja-JP", "es-ES", "ru-RU", "pt-BR" })
+        {
+            y2k::i18n::setLanguage (code);
+            expect (y2k::i18n::getCurrentLanguageCode() == code, juce::String ("Notice language: ") + code);
+            for (auto style : { Skin::pinkXP, Skin::modern, Skin::glass, Skin::miniDV, Skin::pixelClassic })
+            {
+                PinkXP::applySkin (style);
+                for (auto factor : { 0.8f, 1.0f, 1.3f })
+                {
+                    PinkXP::setUiScale (factor);
+                    const auto prefix = juce::String (code) + "-" + juce::String ((int) style) + "-"
+                                      + juce::String (juce::roundToInt (PinkXP::uiScale() * 100)) + "-";
+                    for (const auto& scenario : scenarios)
+                    {
+                        const auto name = prefix + scenario.name;
+                        const bool clickThrough = scenario.mode == Mode::transparentClickThrough;
+                        y2k::ClickThroughNoticeDialog dialog ({}, [] (bool) {}, nullptr, false, scenario.mode, [] {}, scenario.focus);
+                        auto& body = *dialog.getContentComponent();
+                        expect (dialog.getMode() == scenario.mode && dialog.showsFocusMode() == scenario.focus, name + " correct guide");
+                        juce::StringArray labels;
+                        for (auto* c : body.getChildren())
+                            if (dynamic_cast<juce::TextButton*> (c) || dynamic_cast<juce::ToggleButton*> (c))
+                            {
+                                labels.add (static_cast<juce::Button*> (c)->getButtonText());
+                                expect (c->isVisible() && body.getLocalBounds().contains (c->getBounds()) && ! c->getBounds().isEmpty(),
+                                        name + " visible button");
+                                for (auto* other : body.getChildren())
+                                    if (other != c)
+                                        expect (! c->getBounds().intersects (other->getBounds()), name + " separate buttons");
+                            }
+                        expect (labels.size() == (clickThrough ? 2 : 3) && labels.contains (y2k::tr ("Got it"))
+                                && labels.contains (y2k::tr ("Don't show again"))
+                                && labels.contains (y2k::tr ("Restore Interface")) == ! clickThrough,
+                                name + " translated controls and appropriate restore action");
+                        saveShot (dir, name + ".png", body.createComponentSnapshot (body.getLocalBounds()));
+                    }
+                }
+            }
+        }
+        PinkXP::setUiScale (scale);
+        PinkXP::applySkin (skin);
+        y2k::i18n::setLanguage (lang);
+    }
+
     void testLiveEditorShortCodeFlowAndOffscreenShots()
     {
         const auto shotDir = getShotDir();
@@ -739,7 +963,11 @@ namespace
                       renderComponentOffscreen (popup, psz.x, psz.y));
         }
 
+       #if JUCE_WINDOWS
+        testPresetBackdropRecovery (*editor);
+       #endif
         editor.reset();
+        captureBackdropNotices (shotDir);
         y2k::workshop_web::shutdown();
     }
 
@@ -910,6 +1138,18 @@ namespace
             "Copy Desk Short Code",
             "Import Desk Short Code",
             "Auto-Detect Clipboard Desk Codes",
+            "Restore Interface",
+            "This preset made the background transparent.",
+            "This preset turned the background green.",
+            "Right-click a module and choose Restore Interface. Your modules and colors will stay the same.",
+            "How to turn it on",
+            "Focus Mode hides the title bar and toolbar.",
+            "On the title bar, choose {0} > {1}.",
+            "Click {0} on the title bar.",
+            "In a narrow window, open the {0} menu first.",
+            "To let clicks pass through, press Ctrl+P in the main window.",
+            "Press Esc in the main window or right-click a module and choose {0}.",
+            "Press Ctrl+P to return to Normal, then Esc to exit Focus Mode.",
             "Apply Workshop preset",
             "Revert Workshop preset",
             "Upload to Workshop...",
@@ -2038,6 +2278,11 @@ namespace
 
 int main()
 {
+   #if JUCE_WINDOWS
+    _putenv_s ("Y2KM_TEST_MODE", "1");
+   #else
+    setenv ("Y2KM_TEST_MODE", "1", 1);
+   #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     testShortCodeCodecAndExtraction();

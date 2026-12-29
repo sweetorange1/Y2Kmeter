@@ -32,6 +32,7 @@ class WinampModule;
 namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; class WelcomePanel; }
 namespace y2k::review { class SteamReviewBanner; }
 namespace y2k::network { class PluginTelemetrySession; }
+namespace y2k { class ClickThroughNoticeDialog; }
 namespace y2k::ui { class SteamResidentHandoffDialog; class ShortCodeInputDialog; }
 namespace y2k::standalone { enum class PowerThrottleMode : int; struct WallpaperRectPx; struct SystemWallpaperCaptureResult; class WindowsWallpaperHost; }
 namespace y2k::preset { enum class VerticalFramePresetId : int; struct DecodedShortCode; }
@@ -363,6 +364,7 @@ public:
     // ======================================================
     bool isChromeVisible() const;
     void setChromeVisible (bool shouldBeVisible);
+    void restoreInterface();
     bool hasAutoHideAnchorBottom() const noexcept { return hideAnchorKnown; }
     bool isAutoHideAnchorBottom() const noexcept { return hideAnchorBottom; }
     bool isStickModeActive() const noexcept
@@ -1833,6 +1835,8 @@ private:
 
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
+    void queuePresetBackdropNotice (PinkXP::BackdropMode mode);
+    std::unique_ptr<y2k::ClickThroughNoticeDialog> presetBackdropNotice_;
     uint64_t workshopApplyGeneration_ = 0; // Last user selection wins across downloads, edits and undo.
     std::unique_ptr<y2k::ui::ShortCodeInputDialog>           shortCodeInputDialog_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;

@@ -6990,6 +6990,9 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
     // Bug #1 修复：显式继承 PinkXPLookAndFeel（避免 JUCE 回退默认深灰原生菜单样式）
     menu.setLookAndFeel (&getLookAndFeel());
 
+    if (onPopulateBackdropMenu)
+        onPopulateBackdropMenu (menu);
+
     juce::String header = y2k::tr ("VirtuPet");
     if (roleName.isNotEmpty() && ! isInEggPhase())
     {
