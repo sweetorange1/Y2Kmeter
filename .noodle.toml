@@ -1,16 +1,18 @@
 mode = "supervised"
 
 [routing.defaults]
-# Noodle 的 `claude` 槽位经 tools/noodle/claude.exe -> antigravity_bridge.py
-# 桥接到本机官方 Google Antigravity CLI (`agy.exe`)。
+# Antigravity CLI (`agy.exe`) 通过 tools/noodle/claude.exe 桥接，使用 gemini-4-neon-xhigh
 provider = "claude"
-model = "gemini-4-neon-medium"
+model = "gemini-4-neon-xhigh"
+
+[agents.codex]
+# Codex CLI 使用 gpt-6.3-astra Max 推理档（ultra），显式指定标准档 default（不开 fast 省 token）
+args = ["--effort", "ultra", "--service-tier", "default"]
 
 [skills]
 paths = [".agents/skills"]
 
 [concurrency]
-# C++/JUCE 项目编译吃 CPU 与内存，固定 1 并发避免多 worktree 争抢 MSVC/Ninja 资源
 max_concurrency = 1
 
 [runtime]
