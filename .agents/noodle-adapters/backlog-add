@@ -1,0 +1,2 @@
+#!/bin/sh
+exec py -3 .agents/noodle-adapters/backlog.py add "$@"

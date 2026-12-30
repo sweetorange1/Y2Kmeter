@@ -131,3 +131,8 @@ tools/MilkDrop 3.33
 /tools/
 /test_tools/
 
+# Noodle 编排运行态、隔离工作树与 worktree 临时编译目录
+.noodle/
+.worktrees/
+build-noodle/
+

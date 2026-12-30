@@ -1,0 +1,33 @@
+mode = "supervised"
+
+[routing.defaults]
+# Noodle 的 `claude` 槽位经 tools/noodle/claude.exe -> antigravity_bridge.py
+# 桥接到本机官方 Google Antigravity CLI (`agy.exe`)。
+provider = "claude"
+model = "gemini-4-neon-medium"
+
+[skills]
+paths = [".agents/skills"]
+
+[concurrency]
+# C++/JUCE 项目编译吃 CPU 与内存，固定 1 并发避免多 worktree 争抢 MSVC/Ninja 资源
+max_concurrency = 1
+
+[runtime]
+default = "process"
+
+[runtime.process]
+max_concurrent = 1
+
+[server]
+port = 3000
+enabled = true
+
+[adapters.backlog]
+skill = "backlog"
+
+[adapters.backlog.scripts]
+sync = ".agents/noodle-adapters/backlog-sync"
+add = ".agents/noodle-adapters/backlog-add"
+done = ".agents/noodle-adapters/backlog-done"
+edit = ".agents/noodle-adapters/backlog-edit"
