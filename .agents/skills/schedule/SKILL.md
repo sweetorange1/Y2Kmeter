@@ -21,10 +21,11 @@ schedule: "当工单为空、待办清单变更，或前序工单完成需要推
 2. 选取 `backlog` 中第一条 `status == "open"` 且未在 `recent_history` 中完成或正在执行的待办项。
 3. **根据待办标签选择对应流水线**：
    - **情况 A：联合方案研讨任务**（标签含 `discuss` 或 `plan`，或标题明确要求联合讨论方案）：
-     生成 **3 阶段串行讨论工单**：
-     - 阶段 0：`do: "propose"`，`with: "claude"`，`model: "gemini-4-neon-xhigh"`，`runtime: "process"`，`group: 0`
-     - 阶段 1：`do: "critique"`，`with: "codex"`，`model: "gpt-6.3-astra"`，`runtime: "process"`，`group: 1`
-     - 阶段 2：`do: "synthesize"`，`with: "claude"`，`model: "gemini-4-neon-xhigh"`，`runtime: "process"`，`group: 2`
+     - 先检查 `brain/plans/01-v4-virtupet-dlc/round-1-antigravity.md` 是否已存在：
+       - 若**已存在**（首轮提案已完成并合入），**不要重复跑 `propose`**，直接生成 **2 阶段串行讨论工单**：
+         - 阶段 0：`do: "critique"`，`with: "codex"`，`model: "gpt-6.3-astra"`，`runtime: "process"`，`group: 0`
+         - 阶段 1：`do: "synthesize"`，`with: "claude"`，`model: "gemini-4-neon-xhigh"`，`runtime: "process"`，`group: 1`
+       - 若**尚不存在**，生成完整 **3 阶段串行讨论工单**（`propose` → `critique` → `synthesize`）。
    - **情况 B：常规开发施工任务**（代码实现任务）：
      生成 **2 阶段串行施工工单**：
      - 阶段 0：`do: "execute"`，`with: "codex"`，`model: "gpt-6.3-astra"`，`runtime: "process"`，`group: 0`

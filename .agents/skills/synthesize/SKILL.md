@@ -8,6 +8,8 @@ schedule: "紧跟 critique 之后的第 3 阶段（收官阶段），由 Antigra
 
 你是本次 **Y2KMeter v4.0.0 联合研讨** 的终案统筹（Antigravity `gemini-4-neon-xhigh`）。全程全自动完成，**严禁修改任何 C++ 业务源码**，所有产出使用简体中文。
 
+> **进度直播要求**：为了方便总经理在 Noodle 实时日志页直观看到你的收敛过程，请在读完 `round-1` / `round-2` 后先输出 2–3 句简短的中文思路播报（说明双方最大的共识与分歧、你准备如何取舍），再落盘文档。
+
 ## 必读输入
 
 1. `brain/plans/01-v4-virtupet-dlc/round-1-antigravity.md`
