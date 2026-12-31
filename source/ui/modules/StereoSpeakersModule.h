@@ -15,6 +15,10 @@ public:
     bool toyAccepts (juce::Point<int>) const override;
     bool toyHitTest (juce::Point<int>, ToyHit&) const override;
     void toyPoke (const ToyHit&, ToyContext&) override;
+#if defined(Y2K_PETJAM_INTEGRATED)
+    bool petJamCones (std::array<juce::Point<float>, 2>& contacts, std::array<float, 2>& travel,
+                      std::array<juce::Point<float>, 2>* centres = nullptr) const;
+#endif
 
 protected:
     void paintContent (juce::Graphics&, juce::Rectangle<int>) override;

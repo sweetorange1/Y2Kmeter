@@ -139,7 +139,11 @@ namespace y2k::exclusive
     // current peak sample: adjacent cycles can trade that peak on every frame.
     inline void osc (std::vector<float>& v, Box b, const std::vector<float>& left,
                      const std::vector<float>& right, double offset, double span,
-                     Ink l, Ink r, int channel, float gain, float lineWidth)
+                     Ink l, Ink r, int channel, float gain, float lineWidth
+                    #if defined(Y2K_PETJAM_INTEGRATED)
+                     , std::array<std::vector<Pt>, 2>* contours = nullptr
+                    #endif
+                    )
     {
         const int n = (int) juce::jmin (left.size(), right.size());
         if (n < 2 || b.isEmpty() || span <= 0.0) return;
@@ -169,7 +173,11 @@ namespace y2k::exclusive
                                           : skin == 13 || skin == 1 || skin == 16 ? .20f : .085f;
             const float amplitude = stereo ? juce::jmin (.355f,.46f-separation) : .45f;
             const float base = b.getCentreY() + sign*separation*h;
-            if (! PinkXP::shouldHideModuleGuides() && ! bare)
+            if (! PinkXP::shouldHideModuleGuides() && ! bare
+               #if defined(Y2K_PETJAM_INTEGRATED)
+                && contours == nullptr
+               #endif
+               )
             {
                 pen.line ({b.getX()+padX,base},{b.getRight()-padX,base},.74f,col.withAlpha (.22f));
                 // A fixed channel mark, wholly outside the sampling path.
@@ -201,6 +209,23 @@ namespace y2k::exclusive
             };
 
             const int segments = step ? juce::jmax (16,count/(skin == 14 ? 3 : 5)) : count;
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            // Read just the displayed centreline, including stereo offsets,
+            // the weighted sample window and the two staircase skins.
+            if (contours != nullptr)
+            {
+                auto& path = (*contours)[(size_t) lane];
+                path.reserve ((size_t) (1 + segments * (step ? 2 : 1)));
+                for (int i = 0; i <= segments; ++i)
+                {
+                    const float u = (float) i / segments;
+                    const auto p = point (u, evaluate (u));
+                    if (step && i > 0) path.push_back ({ p.x, path.back().y });
+                    path.push_back (p);
+                }
+                continue;
+            }
+           #endif
             if (step)
             {
                 Pt prev = point (0.f, evaluate (0.f));

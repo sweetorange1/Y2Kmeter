@@ -1211,6 +1211,9 @@ public:
     juce::TextButton& getStickButtonForTest() noexcept { return stickBtn; }
     juce::TextButton& getWallpaperButtonForTest() noexcept { return wallpaperBtn; }
     juce::ComboBox&   getLayoutPresetDropdownForTest() noexcept { return layoutPresetBox; }
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    juce::Component* getPetStorageButtonForTest() noexcept { return &petStorageBtn_; }
+   #endif
     y2k::ui::PresetAccordionState buildPresetAccordionStateForTest() const { return buildPresetAccordionState(); }
     bool isLayoutPresetControlEnabledForTest() const noexcept { return layoutPresetBox.isEnabled(); }
     bool isToolbarBackdropVisibleForTest() const noexcept { return toolbarBackdrop != nullptr && toolbarBackdrop->isVisible(); }
@@ -1563,6 +1566,9 @@ public:
 
     // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
     std::function<void()> onOpenShareCardClicked;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    std::function<void (juce::Component&)> onOpenPetStorage;
+   #endif
     std::function<void()> onCopyDeskShortCodeClicked;
     std::function<void()> onPasteDeskShortCodeClicked;
     std::function<void (const juce::String&)> onApplyShortCodeBannerClicked;
@@ -1893,6 +1899,9 @@ private:
         void paintButton (juce::Graphics&, bool, bool) override;
     };
     FooterActionButton toolbarOverflowBtn, shareCardBtn, workshopBtn_, pluginViewBtn_;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    FooterActionButton petStorageBtn_;
+   #endif
     void showFooterActions (juce::Component&, bool workshop, bool share, bool pluginView);
     void layoutFooter();
     bool             chromeVisible = true;
@@ -2208,7 +2217,8 @@ private:
     void collectCanvasObstacles (bool forButton, std::vector<juce::Rectangle<int>>& result) const;
     void layoutAddPreview (ModuleType t);
     void commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected,
-                          const std::function<void()>& onCancel);
+                          const std::function<void()>& onCancel,
+                          ModulePanel* source, juce::Point<int> localPoint);
     // 添加模块菜单（双击 / 右键空白区）hover 预览状态
     //   · 当用户在 PopupMenu 里悬停在某一模块名上时，在 canvas 的 hoverPreviewPos
     //     处绘制一个半透明的"模块占位框"（标题栏 + 模块名），给用户一个

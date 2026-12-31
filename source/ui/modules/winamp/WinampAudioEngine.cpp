@@ -1,5 +1,8 @@
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/steam/Y2KSteam.h"
+#if defined(Y2K_PETJAM_INTEGRATED)
+ #include "source/PetJamProfile.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1353,7 +1356,14 @@ public:
             ++wp;
         }
         visWritePos_.store (wp, std::memory_order_release);
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (silentProbe) info.clearActiveBufferRegion();
+       #endif
     }
+
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    const bool silentProbe = y2k::profile::isQa();
+   #endif
 
     void copyRecentVisSamples (float* dest, int count) const noexcept
     {
@@ -1745,6 +1755,7 @@ void WinampAudioEngine::populateDefaultStarterPlaylist (const juce::Array<juce::
     if (outPrependResult != nullptr)
         *outPrependResult = prependRes;
 
+   #if ! defined(Y2K_PETJAM_INTEGRATED)
     const auto demoMp3 = findBundledDemoMp3();
     if (demoMp3.existsAsFile())
     {
@@ -1779,6 +1790,7 @@ void WinampAudioEngine::populateDefaultStarterPlaylist (const juce::Array<juce::
         if (! radioPresent)
             playlist_.push_back (defaultRadio);
     }
+   #endif
 
     if (! playlist_.empty())
         currentIndex_ = 0;

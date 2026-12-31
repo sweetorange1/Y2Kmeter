@@ -1518,6 +1518,69 @@ void DynamicsModule::drawHoverRuler(juce::Graphics& g)
 // ----------------------------------------------------------
 // 柱组（按启用项取 PK L/R、RMS L/R）
 // ----------------------------------------------------------
+#if defined(Y2K_PETJAM_INTEGRATED)
+int DynamicsModule::petJamZone (juce::Point<float> drop, juce::Rectangle<float>& region, float& value) const
+{
+    // Match the actual painted columns, DR cells and history graph. A drop
+    // on a label or in a gutter belongs to its nearest visible neighbour.
+    float best = std::numeric_limits<float>::max();
+    int zone = 0;
+    const auto offer = [&] (juce::Rectangle<int> rect, int id, float level)
+    {
+        if (rect.isEmpty()) return;
+        const float distance = rect.toFloat().getConstrainedPoint (drop).getDistanceFrom (drop);
+        if (distance >= best) return;
+        best = distance;
+        region = rect.toFloat();
+        value = juce::jlimit (0.f, 1.f, level);
+        zone = id;
+    };
+    if (bands)
+    {
+        const auto reading = bands->meter.latest();
+        auto fallback = getContentBounds();
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto lane = bands->plot.isEmpty() ? fallback.removeFromTop (fallback.getHeight() / (3 - i))
+                                                    : bands->lane (i);
+            offer (lane, 10 + i, 1.f - (float) reading.fast[(size_t) i] / bandFloors[(size_t) i]);
+        }
+        return zone;
+    }
+    const float bars[] { bPeakL.smoothed, bPeakR.smoothed, bRmsL.smoothed, bRmsR.smoothed };
+    const int total = items.barCount();
+    for (int i = 0; i < total; ++i)
+    {
+        const int id = (items.peak ? 0 : 2) + i;
+        offer (meterColumn (areaMeters, total, i), id + 1, dbToNorm (bars[id]));
+    }
+    const bool enabled[] { items.drShort, items.drInteg, items.crest };
+    const float readings[] { smoothedShortDR, smoothedIntegDR, smoothedCrest };
+    const int rows = items.drCount();
+    auto exclusive = areaDr;
+    for (int i = 0, slot = 0; i < 3; ++i)
+    {
+        if (! enabled[i]) continue;
+        auto cell = drCell (areaDr, rows, slot);
+        if (isThemeExclusive()) cell = exclusive.removeFromTop (exclusive.getHeight() / (rows - slot));
+        else if (readoutStyle == ReadoutStyle::bigDigits && ! compactDigits (areaDr, rows))
+            cell = drCell (areaDr.reduced (8), rows, slot);
+        offer (cell, 5 + i, readings[i] / 24.f);
+        ++slot;
+    }
+    if (! areaCrest.isEmpty())
+    {
+        const auto plot = crestPlot (areaCrest);
+        const float x = juce::jlimit (0.f, 1.f, (drop.x - plot.getX()) / juce::jmax (1, plot.getWidth() - 1));
+        const int count = juce::jlimit (8, crestHistLen, juce::roundToInt (histSpanSec * kHistRate));
+        const auto index = crestHistTotal - count + juce::roundToInt (x * (count - 1));
+        const float level = index >= 0 ? crestHist[(size_t) (index % crestHistLen)] : 0.f;
+        offer (plot, 8 + histStyle, level / histMaxDb);
+    }
+    return zone;
+}
+#endif
+
 void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer) const
 {
     if (area.isEmpty()) return;

@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct InstrumentProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include "source/ui/modules/ScatterAutoGain.h"
 #include "source/ui/modules/ExclusiveStereoField.h"
@@ -76,6 +80,9 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getContentBounds().reduced (2); }
 
 private:
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::InstrumentProbe;
+   #endif
     // 雷达几何参数（圆心X / 底线Y / 半径 / 侧边留白 / 动态字号）
     struct RadarGeometry
     {

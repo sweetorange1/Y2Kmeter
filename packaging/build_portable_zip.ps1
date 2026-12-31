@@ -1,7 +1,7 @@
 # Build a zero-UAC Windows Portable CLI + Standalone ZIP for AI agents & GitHub Releases.
 param(
     [string]$StandaloneDir = "",
-    [string]$Version = "3.9.2",
+    [string]$Version = "4.0.0",
     [string]$OutZip = ""
 )
 

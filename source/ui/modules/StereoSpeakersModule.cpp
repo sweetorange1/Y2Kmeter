@@ -1741,6 +1741,33 @@ void StereoSpeakersModule::advanceVisual (float dt)
         s.reel = std::fmod (s.reel + std::min (dt, .1f) * 2.7f, speakerTau);
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+bool StereoSpeakersModule::petJamCones (std::array<juce::Point<float>, 2>& contacts,
+                                       std::array<float, 2>& travel,
+                                       std::array<juce::Point<float>, 2>* centres) const
+{
+    if (! speakers) return false;
+    const auto& s = *speakers;
+    const auto layout = s.place (getContentBounds());
+    const auto& b = layout.main;
+    if (b.radius < 2.f) return false;
+    for (size_t k = 0; k < contacts.size(); ++k)
+    {
+        const auto& m = s.motion[k];
+        const auto& poke = s.pokes[k];
+        // Same excursion and upper dust-cap edge as Speakers::paintOne.
+        const float z = std::clamp (s.travel * (m.position + .055f * m.lagWave), -.24f, 1.72f);
+        const float excursion = std::clamp (z + (poke.secondary ? .48f : 1.f) * s.travel * poke.kick(), -1.06f, 2.18f);
+        const float cap = s.driver == Driver::automatic ? .299f + .073f * excursion
+                                                       : capRatio (s.driver) * (1.f + .18f * excursion);
+        contacts[k] = layout.origin[k].toFloat() + juce::Point<float> (b.cx, b.cy - b.radius * (cap + .009f * excursion));
+        if (centres) (*centres)[k] = layout.origin[k].toFloat() + juce::Point<float> (b.cx, b.cy);
+        travel[k] = excursion;
+    }
+    return true;
+}
+#endif
+
 void StereoSpeakersModule::paintContent (juce::Graphics& g, SpeakerRect bounds)
 {
     if (bounds.isEmpty()) return;

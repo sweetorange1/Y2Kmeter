@@ -408,6 +408,22 @@ namespace
     }
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+juce::Rectangle<int> LoudnessModule::petJamLitCells (size_t column, int& pitch) const
+{
+    // Reuse the renderer's grid, including its smaller cells on short panels.
+    if (column >= barAreas.size() || column >= slots.size()) return {};
+    const auto cells = loudnessCells (barAreas[column], cellSize, cellGap);
+    if (cells.inner.isEmpty()) return {};
+    const auto level = valueToNorm (slots[column].bar->smoothed);
+    const int lit = (int) std::round (level * (float) cells.numRows);
+    if (lit < 1) return {};
+    pitch = cells.step;
+    return { cells.offsetX, cells.offsetY + (cells.numRows - lit) * pitch,
+             cells.colW, lit * pitch - cellGap };
+}
+#endif
+
 void LoudnessModule::drawMeterBar(juce::Graphics& g,
                                    juce::Rectangle<int> barArea,
                                    const MeterBar& bar,

@@ -64,6 +64,60 @@ public:
     bool            isPeakHoldEnabled()  const noexcept { return peakHold; }
     bool            isBacklightEnabled() const noexcept { return backlight_; }
     bool            isReadoutEnabled()   const noexcept { return showReadout_; }
+#if defined(Y2K_PETJAM_INTEGRATED)
+    // Skin overrides can replace the configured dial with an LED row.
+    BarDialStyle getPetBarStyle() const noexcept { return activeBar(); }
+    bool petJamContact (juce::Point<float>& point, bool& linear, bool atRest = false, int seat = 0,
+                        float* travel = nullptr, int spriteScale = 1) const noexcept
+    {
+        const auto& d = dialGeom;
+        if (! d.valid) return false;
+        const bool right = isStereoMode() && (seat & 1) && (isLinearStyle() || d.needleLenR > 2.f);
+        const int row = isStereoMode() && (isLinearStyle() || d.needleLenR > 2.f) ? seat / 2 : seat;
+        const float db = atRest ? -144.f : (isStereoMode() ? (right ? displayedR : displayedL) : activeSingleDbfs());
+        linear = isLinearStyle();
+        if (linear)
+        {
+            if (d.rightX <= d.leftX) return false;
+            point = { linearXFor (db), d.ladderRows > 0 ? d.rowTop[right && d.ladderRows > 1 ? 1 : 0] : d.trackTop };
+            point.y -= 48.f * row;
+            if (travel) *travel = juce::jlimit (0.f, 1.f, (point.x - d.leftX) / (d.rightX - d.leftX));
+        }
+        else
+        {
+            if (d.needleLen <= 2.f) return false;
+            const float a = needleAngleFor (db);
+            if (travel) *travel = juce::jlimit (0.f, 1.f, .5f + .5f * std::sin (a));
+            // Intersect the actual shaft with the space available for a
+            // 40 px cut. Clamping x or y alone would leave the rider in
+            // mid-air when the pointer travels through the top of the arc.
+            const auto pivot = right ? d.pivotR : d.pivot;
+            const float length = right ? d.needleLenR : d.needleLen;
+            const juce::Point<float> direction (std::sin (a), -std::cos (a));
+            const auto room = getContentBounds().getIntersection (getLocalBounds());
+            const int scale = juce::jlimit (1, 4, spriteScale);
+            if (room.getWidth() < 40 * scale || room.getHeight() < 42 * scale) return false;
+            float from = 0.f, to = length;
+            const auto clip = [&] (float centre, float slope, float lo, float hi)
+            {
+                if (std::abs (slope) < .00001f) return centre >= lo && centre <= hi;
+                const float start = (lo - centre) / slope;
+                const float end = (hi - centre) / slope;
+                from = std::max (from, std::min (start, end));
+                to = std::min (to, std::max (start, end));
+                return to >= from;
+            };
+            if (! clip (pivot.x, direction.x, room.getX() + 20.f * scale, room.getRight() - 20.f * scale)
+                || ! clip (pivot.y, direction.y, room.getY() + 40.f * scale, room.getBottom() - 2.f * scale))
+                return false;
+            // Space all seats on the remaining shaft, so a high reading
+            // cannot collapse the second and third pets onto the first one.
+            const float fraction = row < 3 ? 1.f - .34f * row : std::ldexp (.32f, 2 - row);
+            point = pivot + direction * (from + (to - from) * fraction);
+        }
+        return true;
+    }
+#endif
 
     void themeExclusiveChanged() override;
     void onFrame (const AnalyserHub::FrameSnapshot& frame) override;

@@ -1,4 +1,5 @@
 #include "source/ui/modules/VirtuPetModule.h"
+#include "source/PetJamProfile.h"
 #include "source/ui/modules/VirtuPetStage.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/PixelDesktop.h"
@@ -249,7 +250,7 @@ void drawKeyedPetTrough (juce::Graphics& g,
 
 static juce::File getVirtuPetUserDataBaseDir()
 {
-    auto appDataRoot = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    auto appDataRoot = y2k::profile::appDataRoot();
 #if JUCE_MAC
     const auto macSupport = appDataRoot.getChildFile ("Application Support").getChildFile ("Y2Kmeter");
     if (macSupport.isDirectory() || ! appDataRoot.getChildFile ("Y2Kmeter").isDirectory())
@@ -323,7 +324,7 @@ static juce::File findVirtuPetSubdirDirect (const char* subdirName)
     if (auto f = walkUp (appFile.isDirectory() ? appFile : appFile.getParentDirectory()); f.isDirectory())
         return f;
 
-    const auto userAppData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    const auto userAppData = y2k::profile::appDataRoot();
 #if JUCE_MAC
     if (auto f = probeVirtuPetSubdirAtRoot (userAppData.getChildFile ("Application Support").getChildFile ("Y2Kmeter"), subdirName); f.isDirectory())
         return f;
@@ -523,7 +524,7 @@ int findTopOpaqueRow (const juce::Image& img) noexcept
     return 0;
 }
 
-bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleId)
+bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleId, int preferredStyle = 0)
 {
     outEggFrames.clearQuick();
     outStyleId = 1;
@@ -543,6 +544,11 @@ bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleI
         const int j = juce::Random::getSystemRandom().nextInt (i + 1);
         styleOrder.swap (i, j);
     }
+
+    // Restore the actual shell first. If that asset disappeared, the other
+    // complete styles still give the egg a playable hatching animation.
+    if (const int preferred = styleOrder.indexOf (preferredStyle); preferred > 0)
+        styleOrder.swap (0, preferred);
 
     for (const int styleId : styleOrder)
     {
@@ -734,6 +740,194 @@ VirtuPetModule::ScopedDeferInitialRoleLoad::~ScopedDeferInitialRoleLoad() noexce
     sDeferInitialVirtuPetRoleLoad = prev;
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+// The menu stays put in its host while the pet moves underneath it.
+struct VirtuPetModule::PinnedHud final : juce::Component
+{
+    explicit PinnedHud (VirtuPetModule& p) : pet (p)
+    {
+        getProperties().set ("petjam.roomInput", true);
+        setOpaque (false);
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    VirtuPetModule& pet;
+    juce::Rectangle<int> hoverZone;
+    static constexpr int inset = 3;
+    bool pressed = false;
+
+    juce::Point<int> origin() const
+    {
+        return getScreenPosition() + juce::Point<int> (inset, inset) - pet.petScreenOrigin();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setOrigin (pet.petScreenOrigin() - getScreenPosition());
+        pet.paintHoverPill (g);
+    }
+
+    bool hitTest (int x, int y) override
+    {
+        return getLocalBounds().reduced (inset).contains (x, y);
+    }
+
+    juce::MouseEvent local (const juce::MouseEvent& e) const
+    {
+        const auto pt = getScreenPosition() - pet.petScreenOrigin() + e.getPosition();
+        return e.getEventRelativeTo (&pet).withNewPosition (pt.toFloat());
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override { pet.mouseMove (local (e)); }
+    void mouseEnter (const juce::MouseEvent& e) override { mouseMove (e); }
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        pet.mouseWheelMove (local (e), wheel);
+    }
+    void mouseExit (const juce::MouseEvent& e) override { pet.mouseExit (local (e)); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const auto ev = local (e);
+        const auto pt = ev.getPosition();
+        const auto hud = pet.computeHoverPillLayout();
+        // Decoration, the arrow and disabled buttons are not drag handles.
+        pressed = ev.mods.isLeftButtonDown() && (hud.shopBtn.contains (pt) || hud.pinballBtn.contains (pt)
+            || pet.getFeedButtonBounds().contains (pt) || pet.getTrickButtonBounds().contains (pt)
+            || pet.getScaleButtonBounds().contains (pt) || pet.getMinimiseButtonBounds().contains (pt)
+            || pet.getMenuButtonBounds().contains (pt) || pet.getIntimacyBadgeBounds().contains (pt));
+        if (pressed || ev.mods.isPopupMenu()) pet.mouseDown (ev);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (pressed && pet.feedBtnPressed) pet.mouseDrag (local (e));
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! pressed) return;
+        pressed = false;
+        pet.mouseUp (local (e));
+    }
+};
+
+juce::Point<int> VirtuPetModule::petScreenOrigin() const
+{
+    if (getPeer() == nullptr && stageCallbacks_.getWindowScreenBounds)
+        return stageCallbacks_.getWindowScreenBounds().getPosition();
+    return localPointToGlobal (juce::Point<int>());
+}
+
+bool VirtuPetModule::hasPinnedHud() const
+{
+    return pinnedHud_ && pinnedHud_->isVisible();
+}
+
+juce::Component* VirtuPetModule::pinnedHudForTest() const
+{
+    return hasPinnedHud() ? pinnedHud_.get() : nullptr;
+}
+
+void VirtuPetModule::setPetRoomSurface (juce::Component* panel)
+{
+    const bool hosting = panel != nullptr;
+    if (hosting == roomAttached_ && roomSurface_.getComponent() == panel) return;
+    if (confirmOverlay) dismissConfirmOverlay();
+    setFocusVisual (false);
+    if (pinnedHud_)
+    {
+        pinnedHud_->setVisible (false);
+        if (auto* parent = pinnedHud_->getParentComponent())
+            parent->removeChildComponent (pinnedHud_.get());
+        if (pinnedHud_->isOnDesktop()) pinnedHud_->removeFromDesktop();
+    }
+    roomSurface_ = panel;
+    roomAttached_ = hosting;
+    syncPetStage();
+}
+
+void VirtuPetModule::syncPetStage()
+{
+    // Both the room and the storage rack can hold this pet without an HWND.
+    // Moving directly between them must never flash a desktop window.
+    const bool parked = roomAttached_ || isPetStored();
+    if (parked == petStageParked_ || ! stageCallbacks_.onRoomHostedChanged) return;
+    petStageParked_ = parked;
+    if (parked && pinnedHud_ && pinnedHud_->isOnDesktop())
+    {
+        pinnedHud_->setVisible (false);
+        pinnedHud_->removeFromDesktop();
+    }
+    stageCallbacks_.onRoomHostedChanged (parked);
+}
+
+void VirtuPetModule::syncPinnedHud()
+{
+    const bool peerless = getPeer() == nullptr;
+    if (! focused || isPetStored() || ! hasShopControls() || ! stageCallbacks_.moveWindowTopLeft
+        || minimised_ || hiddenInTray_ || petJamDragging() || desktopFalling_
+        || (roomAttached_ && ! roomSurface_)
+        || (! (roomSurface_ ? roomSurface_->isShowing() : isShowing()) && ! y2k::profile::isQa()))
+    {
+        if (hasPinnedHud())
+        {
+            pinnedHud_->pressed = false;
+            pinnedHud_->setVisible (false);
+        }
+        return;
+    }
+    const auto pill = computeHoverPillLayout().pillBounds;
+    if (pill.isEmpty()) return;
+    if (hasPinnedHud())
+    {
+        const int border = 2 * PinnedHud::inset;
+        pinnedHud_->setSize (pill.getWidth() + border, pill.getHeight() + border);
+        if (roomSurface_)
+            pinnedHud_->setBounds (pinnedHud_->getBounds().constrainedWithin (roomSurface_->getLocalBounds()));
+        return;
+    }
+    if (! pinnedHud_) pinnedHud_ = std::make_unique<PinnedHud> (*this);
+    auto bounds = (pill + petScreenOrigin()).expanded (PinnedHud::inset);
+    const auto body = getPetBodyHitBounds() + petScreenOrigin();
+    if (auto* surface = roomSurface_.getComponent())
+    {
+        surface->addChildComponent (*pinnedHud_);
+        pinnedHud_->setAlwaysOnTop (true);
+        bounds = surface->getLocalArea (nullptr, bounds).constrainedWithin (surface->getLocalBounds());
+        pinnedHud_->hoverZone = bounds.getUnion (surface->getLocalArea (nullptr, body)).expanded (12, 10);
+    }
+    else if (! peerless)
+    {
+        if (auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (body.getCentre()))
+            bounds = bounds.constrainedWithin (display->userArea);
+        pinnedHud_->setAlwaysOnTop (true);
+    }
+    if (! roomSurface_) pinnedHud_->hoverZone = bounds.getUnion (body).expanded (12, 10);
+    pinnedHud_->setBounds (bounds);
+    if (! roomSurface_ && ! peerless && ! pinnedHud_->isOnDesktop())
+        pinnedHud_->addToDesktop (juce::ComponentPeer::windowIsTemporary
+                                  | juce::ComponentPeer::windowIgnoresKeyPresses
+                                  | juce::ComponentPeer::windowIsSemiTransparent);
+    pinnedHud_->setVisible (true);
+    if (roomSurface_) pinnedHud_->toFront (false);
+    pinnedHud_->repaint();
+}
+
+juce::Image VirtuPetModule::petJamDropFrame (bool landed) const
+{
+    const auto& frames = getFramesForAnim ((int) (landed ? PetAnim::fall : PetAnim::startled));
+    return frames.isEmpty() ? getCurrentFrame() : frames.getFirst();
+}
+
+void VirtuPetModule::petJamTouchDown (bool highDrop)
+{
+    const auto size = getScaledFrameSize (getCurrentFrame());
+    roomSquashTicks_ = 4;
+    spawnLandingDustParticles (petGroundAnchorX, getStageFloorYForHeight (size.y) + size.y - 2.f,
+                               highDrop ? 7 : 4, highDrop);
+}
+#endif
+
 VirtuPetModule::VirtuPetModule (bool deferInitialRoleLoad)
     : ModulePanel (ModuleType::virtuPet)
 {
@@ -778,6 +972,9 @@ VirtuPetModule::VirtuPetModule (bool deferInitialRoleLoad)
 
 VirtuPetModule::~VirtuPetModule()
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    pinnedHud_.reset();
+   #endif
     windowMotion_.stopTimer();
     stopTimer();
     profileCardWindow_.reset();
@@ -808,6 +1005,9 @@ void VirtuPetModule::setFocusVisual (bool shouldFocus)
         minimiseBtnPressed = false;
         menuBtnHovered = false;
         menuBtnPressed = false;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        shopHovered_ = shopPressed_ = pinballHovered_ = pinballPressed_ = false;
+       #endif
         lvBadgeHovered = false;
         lvBadgePressed = false;
         if (confirmOverlay == nullptr && dragMode == DragMode::none && ! snackBaitActive_)
@@ -820,6 +1020,9 @@ void VirtuPetModule::setFocusVisual (bool shouldFocus)
             triggerEggHatchHintBubble();
     }
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    syncPinnedHud();
+   #endif
     repaintSelfAndParent();
 }
 
@@ -863,8 +1066,151 @@ float VirtuPetModule::getActiveDpiScale() const noexcept
     return 1.0f;
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+bool VirtuPetModule::hasShopControls() const
+{
+    return onPetShopOpen && ! shopVisible_ && ! offlineDeterministicClock_
+        && ! isInEggPhase();
+}
+
+bool VirtuPetModule::petRoomPaused() const noexcept
+{
+    return shopVisible_ || dragMode != DragMode::none || confirmOverlay != nullptr;
+}
+
+bool VirtuPetModule::petJamDragging() const
+{
+    return dragMode == DragMode::move && dragMovedBeyondThreshold;
+}
+
+bool VirtuPetModule::petJamUsesNativeAction() const
+{
+    // Audio automatically refills hunger. Its random run/eat cels should
+    // not replace the room pose whenever the signal crosses the threshold.
+    // Explicit feeding still owns the sprite until the interaction ends.
+    return petJamDragging() || snackBaitActive_ || feedPhase != FeedPhase::none
+        || motionMode == MotionMode::toilet || motionMode == MotionMode::sleeping
+        || motionMode == MotionMode::sick || motionMode == MotionMode::criticalSick
+        || motionMode == MotionMode::dead;
+}
+
+juce::Point<int> VirtuPetModule::petJamFeetOnScreen() const
+{
+    const auto size = getScaledFrameSize (getCurrentFrame());
+    const auto feet = hasPetPosition ? juce::Point<int> ((int) std::floor (petPos.x) + size.x / 2,
+                                                         (int) std::floor (petPos.y) + size.y)
+                                     : juce::Point<int> (getWidth() / 2, getFootOffsetFromWinTop());
+    if (getPeer() == nullptr && stageCallbacks_.getWindowScreenBounds)
+        return stageCallbacks_.getWindowScreenBounds().getPosition() + feet;
+    return localPointToGlobal (feet);
+}
+
+void VirtuPetModule::setRoomSpeech (const juce::String& line)
+{
+    if (! roomLine_ && line.isEmpty()) return;
+    // Share the existing idle line. Feed, clip and pat responses still own
+    // the higher priority interactive slot and its original timeout.
+    roomLine_ = showSpeechBubble = line.isNotEmpty();
+    currentSpeechText = line;
+    repaint();
+}
+
+juce::Rectangle<int> VirtuPetModule::fitRoomSpeech (juce::Rectangle<int> bubble, int x, int y, int w) const
+{
+    if (! roomLine_ || ! roomSurface_ || interactiveBubbleTicks > 0) return bubble;
+    auto room = roomSurface_->getScreenBounds();
+    if (auto* panel = dynamic_cast<ModulePanel*> (roomSurface_.getComponent()))
+        room = panel->localAreaToGlobal (panel->getContentBounds());
+    const auto safe = getLocalBounds().getIntersection (room - petScreenOrigin()).reduced (2);
+    if (safe.getWidth() < bubble.getWidth() || safe.getHeight() < bubble.getHeight()) return {};
+    if (bubble.getY() < safe.getY())
+    {
+        // A high needle can leave no space overhead. Keep the same native
+        // frame beside the rider in that case, clear of the title bar.
+        if (x + w + 3 + bubble.getWidth() <= safe.getRight()) bubble.setX (x + w + 3);
+        else if (x - 3 - bubble.getWidth() >= safe.getX()) bubble.setX (x - 3 - bubble.getWidth());
+        else return {};
+        bubble.setY (y + (w - bubble.getHeight()) / 2);
+    }
+    return bubble.constrainedWithin (safe);
+}
+
+void VirtuPetModule::setPetJamAnchor (juce::Point<int> feetScreen)
+{
+    if (shopVisible_ || dragMode != DragMode::none || ! stageCallbacks_.moveWindowTopLeft
+        || ! stageCallbacks_.getWindowScreenBounds || minimised_ || offlineDeterministicClock_)
+        return;
+    // The menu has its own screen anchor. A hover never stops the feet.
+    if (petRoomPaused())
+        return;
+    const auto win = stageCallbacks_.getWindowScreenBounds();
+    const auto size = getScaledFrameSize (getCurrentFrame());
+    if (win.isEmpty() || size.x <= 0 || size.y <= 0)
+        return;
+
+    if (! jamAnchored_ || ! hasPetPosition)
+    {
+        jamAnchored_ = true;
+        desktopFalling_ = perchedSurfaceTracked_ = false;
+        desktopAirVx_ = desktopAirVy_ = desktopSubPixelMoveX_ = 0.0f;
+        beatBounceOffsetY_ = beatBounceVy_ = clipShakeOffsetX_ = 0.0f;
+        beatSquashTicks_ = landingSquashTicks_ = edgeSittingTicks_ = 0;
+        if (motionMode == MotionMode::falling || motionMode == MotionMode::carried
+            || motionMode == MotionMode::landingFall)
+            switchMotionMode (MotionMode::patrol);
+        hasPetPosition = true;
+        petGroundAnchorX = (float) (getWidth() / 2);
+        petPos = { petGroundAnchorX - (float) (size.x / 2), getStageFloorYForHeight (size.y) };
+        repaintSelfAndParent();
+    }
+
+    // A room anchors the stage floor, never an animation's instantaneous
+    // feet. Work in window-local coordinates, then position absolutely. A
+    // screen -> local -> screen feedback loop oscillates at fractional DPI.
+    // The room provides contextual chatter. Explicit alerts and feeding
+    // still use interactiveBubbleTicks and take precedence over the room.
+    if (! roomLine_) showSpeechBubble = false;
+    const auto floor = juce::Point<int> (getWidth() / 2, getFootOffsetFromWinTop());
+    auto* window = getTopLevelComponent();
+    const auto offset = window ? window->getLocalPoint (this, floor) : floor;
+    const auto topLeft = feetScreen - offset;
+    if (topLeft != win.getPosition())
+    {
+        desktopWindowPosF_ = topLeft.toFloat();
+        stageCallbacks_.moveWindowTopLeft (topLeft);
+    }
+}
+
+void VirtuPetModule::clearPetJamAnchor()
+{
+    setRoomSpeech ({});
+    if (! jamAnchored_) return;
+    jamAnchored_ = false;
+    if (dragMode == DragMode::none && ! minimised_)
+        snapToTaskbarNow();
+}
+
+void VirtuPetModule::setPetShopVisible (bool active)
+{
+    if (shopVisible_ == active) return;
+    shopVisible_ = active;
+    paintedSprite_ = {};
+    if (active)
+    {
+        setFocusVisual (false);
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+    repaintSelfAndParent();
+}
+#endif
+
 bool VirtuPetModule::isDesktopMovementPaused() const noexcept
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (jamAnchored_ || shopVisible_) return true;
+    if (hasPinnedHud())
+        return minimised_ || isWindowActionPlaying() || confirmOverlay != nullptr || dragMode != DragMode::none;
+   #endif
     return minimised_ || isWindowActionPlaying() || focused || popupMenuOpen_ || confirmOverlay != nullptr
         || hoverGraceTicks_ > 0 || dragMode != DragMode::none;
 }
@@ -948,6 +1294,9 @@ bool VirtuPetModule::findCurrentPerchedSurface (LandingSurface& outSurf) const
 
 void VirtuPetModule::syncPerchedSurface (bool forceSnap)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (jamAnchored_ || shopVisible_) return;
+   #endif
     // 蛋 / 孵化阶段保持空中悬停，不吸附落回任务栏（等孵化出小宠后再自然重力落到地面）
     if (desktopFalling_
         || isInEggPhase()
@@ -1033,6 +1382,11 @@ void VirtuPetModule::stepHoverHudGrace()
     if (offlineDeterministicClock_ || ! focused)
         return;
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    syncPinnedHud();
+    if (hasPinnedHud() && pinnedHud_->pressed) { hoverGraceTicks_ = 16; return; }
+   #endif
+
     if (dragMode != DragMode::none || popupMenuOpen_ || confirmOverlay != nullptr
         || feedBtnPressed || snackBaitActive_ || toyDragging_)
     {
@@ -1040,18 +1394,38 @@ void VirtuPetModule::stepHoverHudGrace()
         return;
     }
 
-    if (isShowing())
+    if (isShowing()
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        || (roomSurface_ && roomSurface_->isShowing())
+       #endif
+       )
     {
         const auto screenMouse = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition();
         const auto localMouse  = getLocalPoint (nullptr, screenMouse.roundToInt());
-        const auto hoverZone   = getPetBodyHitBounds()
-                                     .getUnion (getFloatingHudPillBounds())
-                                     .getUnion (getHoverHudBridgeBounds())
-                                     .expanded (16, 12);
-        if (hoverZone.contains (localMouse))
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (hasPinnedHud())
         {
-            hoverGraceTicks_ = 16;
-            return;
+            const auto pt = roomSurface_ ? roomSurface_->getLocalPoint (nullptr, screenMouse.roundToInt())
+                                         : screenMouse.roundToInt();
+            if (pinnedHud_->hoverZone.contains (pt)
+                || getPetBodyHitBounds().expanded (8).contains (localMouse))
+            {
+                hoverGraceTicks_ = 16;
+                return;
+            }
+        }
+        else
+       #endif
+        {
+            const auto hoverZone = getPetBodyHitBounds()
+                                       .getUnion (getFloatingHudPillBounds())
+                                       .getUnion (getHoverHudBridgeBounds())
+                                       .expanded (16, 12);
+            if (hoverZone.contains (localMouse))
+            {
+                hoverGraceTicks_ = 16;
+                return;
+            }
         }
     }
 
@@ -1166,6 +1540,37 @@ void VirtuPetModule::setHiddenInTray (bool hidden) noexcept
 {
     hiddenInTray_ = hidden && ! isRunningInsideDawPluginHost();
 }
+
+#if defined(Y2K_PETJAM_INTEGRATED)
+void VirtuPetModule::setPetStored (bool stored)
+{
+    if (stored_ == stored) return;
+    stored_ = stored;
+    // Storage belongs to this pet. Global tray, fullscreen and power-saving
+    // pauses may start or end independently while the pet is put away.
+    if (stored)
+    {
+        cancelWindowAction();
+        dismissConfirmOverlay();
+        cancelSnackBaitTeaseMode();
+        dismissDesktopToy();
+        dragMode = DragMode::none;
+        dragMovedBeyondThreshold = carriedDragSuppressRepaint = false;
+        if (motionMode == MotionMode::carried) switchMotionMode (MotionMode::patrol);
+        setFocusVisual (false);
+        waitingForPointerMove_ = false;
+        profileCardWindow_.reset();
+        pixelDexWindow_.reset();
+        signalLevel01 = 0.f;
+        audioTelemetry_ = {};
+        hasPendingAudioPeak_ = false;
+        offlineClockInitialized_ = false;
+        offlineTickAccumSec_ = 0.0;
+    }
+    updateSimulationTimer();
+    repaintSelfAndParent();
+}
+#endif
 
 void VirtuPetModule::prepareForTrayHide()
 {
@@ -1316,12 +1721,23 @@ void VirtuPetModule::requestMinimise()
         || (isWindowActionPlaying() && windowMotion_.action == WindowAction::minimise))
         return;
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (onPetStoreRequest)
+    {
+        onPetStoreRequest();
+        return;
+    }
+   #endif
     auto request = stageCallbacks_.onMinimiseRequested;
     request();
 }
 
 bool VirtuPetModule::hasMinimiseButton() const noexcept
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (onPetStoreRequest) return ! isPetStored();
+    if (stageCallbacks_.onRoomHostedChanged) return false;
+   #endif
     return ! isRunningInsideDawPluginHost()
         && (bool) stageCallbacks_.onMinimiseRequested;
 }
@@ -1369,6 +1785,9 @@ bool VirtuPetModule::hitTestDesktopPixel (juce::Point<int> pt) const
 
 bool VirtuPetModule::hitTestPet (juce::Point<int> pt, bool pixelAccurate) const
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (shopVisible_) return false;
+   #endif
     if (minimised_ || (isWindowActionPlaying() && windowMotion_.action == WindowAction::minimise))
         return false;
 
@@ -1379,7 +1798,12 @@ bool VirtuPetModule::hitTestPet (juce::Point<int> pt, bool pixelAccurate) const
     if (confirmOverlay != nullptr || snackBaitActive_ || toyDragging_)
         return true;
 
-    if (pixelAccurate && paintedSprite_.isValid())
+    bool checkAlpha = pixelAccurate;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (petJamFrame && ! checkAlpha)
+        checkAlpha = ! getPetBodyHitBounds().contains (pt);
+   #endif
+    if (checkAlpha && paintedSprite_.isValid())
     {
         // Test the displayed frame, not the animation's next tick. Ignore the
         // ground shadow, decorative particles and the invisible hover bridge.
@@ -1421,9 +1845,16 @@ bool VirtuPetModule::hitTestPet (juce::Point<int> pt, bool pixelAccurate) const
     if (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (pt))
         return true;
 
-    if (focused && (! pixelAccurate || (motionMode != MotionMode::carried && ! desktopFalling_)))
+    if (focused
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        && ! hasPinnedHud()
+       #endif
+        && (! pixelAccurate || (motionMode != MotionMode::carried && ! desktopFalling_)))
     {
         const auto hud = computeHoverPillLayout();
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (hud.shopBtn.contains (pt) || hud.pinballBtn.contains (pt)) return true;
+       #endif
         if (! hud.pillBounds.isEmpty() && hud.pillBounds.expanded (pixelAccurate ? 0 : 4).contains (pt))
         {
             if (! pixelAccurate)
@@ -1453,14 +1884,23 @@ bool VirtuPetModule::hitTestPet (juce::Point<int> pt, bool pixelAccurate) const
 void VirtuPetModule::paint (juce::Graphics& g)
 
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (shopVisible_) return;
+   #endif
     const auto& tokens = PinkXP::getSkinTokens();
     const PetTrim trim { moduleAccent (PinkXP::sel, .71f), moduleAccent (PinkXP::accent2, .46f) };
-    const bool mapped = getFullParamValue ("colorMap") > 0;
-    const bool hideChromaChrome = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this) && ! isFloating();
     auto bounds = getLocalBounds();
 
     auto frame = getCurrentFrame();
     const auto pose = applyWindowPose (frame);
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (petJamFrame && frame.isValid() && ! offlineDeterministicClock_ && ! isInEggPhase())
+    {
+        const auto dressed = petJamFrame (frame);
+        if (dressed.isValid() && dressed.getBounds() == frame.getBounds())
+            frame = dressed; // drawSprite records the exact decorated alpha mask.
+    }
+   #endif
     const float activeDpi = offlineDeterministicClock_
                                 ? 1.0f
                                 : juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
@@ -1513,7 +1953,10 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const float snappedLogicalScale = (float) physMult / activeDpi;
         const float snappedW = (float) frame.getWidth()  * snappedLogicalScale;
         const float snappedH = (float) frame.getHeight() * snappedLogicalScale;
-        const bool isSquashing = pose.crouch || landingSquashTicks_ > 0 || beatSquashTicks_ > 0;
+        bool isSquashing = pose.crouch || landingSquashTicks_ > 0 || beatSquashTicks_ > 0;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (jamAnchored_ && ! petJamUsesNativeAction()) isSquashing = pose.crouch || roomSquashTicks_ > 0;
+       #endif
 
         int drawW = sz.x;
         int drawH = sz.y;
@@ -1545,7 +1988,10 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const bool shouldMirrorFeed   = (feedPhase == FeedPhase::chasing || feedPhase == FeedPhase::munching)
                                      && feedMirrorX
                                      && ! hasRightVariantFrames (currentAnimId);
-        const bool mirrorNow = shouldMirrorPatrol || shouldMirrorEating || shouldMirrorFeed;
+        bool mirrorNow = shouldMirrorPatrol || shouldMirrorEating || shouldMirrorFeed;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (jamAnchored_ && ! petJamUsesNativeAction()) mirrorNow = false;
+       #endif
         {
             juce::Graphics::ScopedSaveState spriteSs (g);
             if (pose.sink > 0.0f)
@@ -1785,6 +2231,10 @@ void VirtuPetModule::paint (juce::Graphics& g)
 
             bubble = bubble.withX (juce::jlimit (2, juce::jmax (2, getWidth() - bubble.getWidth() - 2), bubble.getX()));
             bubble = bubble.withY (juce::jlimit (2, juce::jmax (2, getHeight() - bubble.getHeight() - 2), bubble.getY()));
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            bubble = fitRoomSpeech (bubble, drawX, drawY, drawW);
+            if (bubble.isEmpty()) return; // Room lines are hidden while the HUD is focused.
+           #endif
 
             const int tailPad = juce::jlimit (5, juce::jmax (5, bubble.getWidth() / 2 - 1),
                                               juce::jmax (5, (int) std::ceil (bubbleSafe.cornerRadius) + 2));
@@ -2075,7 +2525,18 @@ void VirtuPetModule::paint (juce::Graphics& g)
     }
 
 
-    // ---- 全新无框脱离态「头顶悬浮微型胶囊 HUD」（仅鼠标悬停显示，零大黑框、零方形边）----
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (! hasPinnedHud())
+   #endif
+        paintHoverPill (g);
+}
+
+void VirtuPetModule::paintHoverPill (juce::Graphics& g)
+{
+    const auto& tokens = PinkXP::getSkinTokens();
+    const PetTrim trim { moduleAccent (PinkXP::sel, .71f), moduleAccent (PinkXP::accent2, .46f) };
+    const bool mapped = getFullParamValue ("colorMap") > 0;
+    const bool hideChromaChrome = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this) && ! isFloating();
     if (focused && ! hideChromaChrome && motionMode != MotionMode::carried && ! desktopFalling_)
     {
         const auto hud = computeHoverPillLayout();
@@ -2123,6 +2584,51 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 g.fillRect (cx - 1, by + 1, 3, 1);
             }
 
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            if (const auto rc = hud.pinballBtn; ! rc.isEmpty())
+            {
+                const auto ink = juce::Colour (0xff1a1232);
+                g.setColour (ink);
+                g.fillRect (rc);
+                g.setColour (pinballPressed_ ? juce::Colour (0xffff4999)
+                              : pinballHovered_ ? juce::Colour (0xffa2ff17) : juce::Colour (0xff65f6ff));
+                g.fillRect (rc.reduced (1));
+                const int x = rc.getX() + 4, y = rc.getCentreY() - 5 + (int) pinballPressed_;
+                g.setColour (ink);
+                g.fillRect (x + 4, y, 6, 6);
+                g.fillRect (x + 3, y + 1, 8, 4);
+                g.fillRect (x, y + 8, 6, 2);
+                g.fillRect (x + 3, y + 6, 4, 2);
+                g.setColour (juce::Colours::white);
+                g.fillRect (x + 5, y + 1, 2, 2);
+                g.setColour (ink);
+                g.setFont (PinkXP::getNoteFont (juce::jmin (12.f, (float) rc.getHeight() - 1.f), juce::Font::bold));
+                g.drawFittedText (juce::String::fromUTF8 ("弹珠台"), rc.withTrimmedLeft (15).withTrimmedRight (2),
+                                  juce::Justification::centred, 1);
+            }
+            if (const auto rc = hud.shopBtn; ! rc.isEmpty())
+            {
+                const juce::Colour ink (0xff161130);
+                g.setColour (ink);
+                g.fillRect (rc);
+                g.setColour (shopPressed_ ? juce::Colour (0xffff4999)
+                             : shopHovered_ ? juce::Colour (0xffa2ff17) : juce::Colour (0xffffcf55));
+                g.fillRect (rc.reduced (1));
+                const int x = rc.getX() + 4 + (shopPressed_ ? 1 : 0);
+                const int y = rc.getCentreY() - 4 + (shopPressed_ ? 1 : 0);
+                g.setColour (ink);
+                g.fillRect (x + 2, y, 5, 9);
+                g.fillRect (x, y + 2, 9, 5);
+                g.setColour (juce::Colour (0xfffff6a5));
+                g.fillRect (x + 2, y + 2, 5, 5);
+                g.setColour (ink);
+                g.fillRect (x + 4, y + 3, 1, 3);
+                g.setFont (PinkXP::getNoteFont (juce::jmin (12.0f, (float) rc.getHeight() - 1.0f), juce::Font::bold));
+                auto label = juce::String::fromUTF8 ("商店");
+                if (rc.getWidth() >= 60 && jamCoins_ < 1000) label += " " + juce::String (jamCoins_);
+                g.drawFittedText (label, rc.withTrimmedLeft (14).withTrimmedRight (2), juce::Justification::centred, 1);
+            }
+           #endif
             const auto intimacyRc = hud.intimacyBadge;
             if (! hud.barsArea.isEmpty())
             {
@@ -2418,6 +2924,14 @@ void VirtuPetModule::resized()
 
 void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (shopVisible_) return;
+    if (waitingForPointerMove_)
+    {
+        if (e.getScreenPosition().getDistanceFrom (releasedPointer_) < 4) return;
+        waitingForPointerMove_ = false;
+    }
+   #endif
     if (motionMode == MotionMode::egg && ! eggHintShownOnHover_)
     {
         eggHintShownOnHover_ = true;
@@ -2425,7 +2939,7 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
             triggerEggHatchHintBubble();
     }
 
-    // 永久脱离态：鼠标悬停到宠物本体或悬浮微胶囊上自动展开头顶浮签，并启动 0.8s 防抖宽限期 + 立即停步
+    // Keep the menu visible while the pointer travels from the pet to a button.
     if (isFloating() || stageCallbacks_.moveWindowTopLeft != nullptr)
     {
         hoverGraceTicks_ = 16;
@@ -2448,6 +2962,13 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
     const bool hoveredLv    = getIntimacyBadgeBounds().contains (pos);
 
     bool changed = false;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    const auto jamHud = computeHoverPillLayout();
+    const bool overPinball = jamHud.pinballBtn.contains (pos);
+    if (overPinball != pinballHovered_) { pinballHovered_ = overPinball; changed = true; }
+    const bool overShop = jamHud.shopBtn.contains (pos);
+    if (overShop != shopHovered_) { shopHovered_ = overShop; changed = true; }
+   #endif
     if (hoveredFeed  != feedBtnHovered)  { feedBtnHovered  = hoveredFeed;  changed = true; }
     if (hoveredTrick != trickBtnHovered) { trickBtnHovered = hoveredTrick; changed = true; }
     if (hoveredScale != scaleBtnHovered) { scaleBtnHovered = hoveredScale; changed = true; }
@@ -2526,6 +3047,11 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
         }
     }
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (overShop || overPinball)
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    else
+   #endif
     if (getPetBodyHitBounds().contains (pos))
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     else
@@ -2534,6 +3060,9 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
 
 void VirtuPetModule::mouseExit (const juce::MouseEvent& e)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    shopHovered_ = pinballHovered_ = false;
+   #endif
     juce::ignoreUnused (e);
     deleteBtnHovered = false;
     feedBtnHovered = false;
@@ -2609,6 +3138,10 @@ bool VirtuPetModule::toyAccepts (juce::Point<int> panelPos) const
     }
     if (focused)
     {
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        const auto jamHud = computeHoverPillLayout();
+        if (jamHud.shopBtn.contains (panelPos) || jamHud.pinballBtn.contains (panelPos)) return false;
+       #endif
         if (getFeedButtonBounds().contains (panelPos)
             || getTrickButtonBounds().contains (panelPos)
             || getScaleButtonBounds().contains (panelPos)
@@ -2651,6 +3184,24 @@ void VirtuPetModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 
 void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (shopVisible_) return;
+    waitingForPointerMove_ = false;
+    const auto jamHud = computeHoverPillLayout();
+    if (focused && e.mods.isLeftButtonDown() && jamHud.pinballBtn.contains (e.getPosition()))
+    {
+        pinballPressed_ = true;
+        repaintSelfAndParent (getFloatingHudPillBounds());
+        return;
+    }
+    if (focused && e.mods.isLeftButtonDown()
+        && jamHud.shopBtn.contains (e.getPosition()))
+    {
+        shopPressed_ = true;
+        repaintSelfAndParent (getFloatingHudPillBounds());
+        return;
+    }
+   #endif
     // 右键 → 若处于拿零食逗宠模式直接干净结束（不弹菜单）；否则打开 PinkXP 风格小宠菜单
     if (e.mods.isPopupMenu())
     {
@@ -2684,10 +3235,13 @@ void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    toFront (false);
-    if (onBroughtToFront)
-        onBroughtToFront (*this);
-
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (! roomAttached_ && (! hasPinnedHud() || e.originalComponent != pinnedHud_.get()))
+   #endif
+    {
+        toFront (false);
+        if (onBroughtToFront) onBroughtToFront (*this);
+    }
     hoverGraceTicks_ = 16;
     setFocusVisual (true);
 
@@ -2906,6 +3460,11 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
                 return;
 
             dragMovedBeyondThreshold = true;
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            setFocusVisual (false);
+            roomSquashTicks_ = 0;
+            clearPetJamAnchor();
+           #endif
             feedPhase = FeedPhase::none;
             beatBounceOffsetY_ = 0.0f;
             beatBounceVy_      = 0.0f;
@@ -3023,6 +3582,25 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
 
 void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (pinballPressed_)
+    {
+        pinballPressed_ = false;
+        repaintSelfAndParent (getFloatingHudPillBounds());
+        if (computeHoverPillLayout().pinballBtn.contains (e.getPosition()))
+            if (auto open = onPetPinballOpen) open();
+        return;
+    }
+    if (shopPressed_)
+    {
+        shopPressed_ = false;
+        repaintSelfAndParent (getFloatingHudPillBounds());
+        const auto hud = computeHoverPillLayout();
+        if (hud.shopBtn.contains (e.getPosition()))
+            if (auto open = onPetShopOpen) open();
+        return;
+    }
+   #endif
     // #8 松开像素弹力球 → 单击直接没收并触发小宠吐槽；按住拖动甩出则飞向宠物互动！
     if (toyDragging_)
     {
@@ -3129,6 +3707,30 @@ void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
     {
         const bool wasClickWithoutDrag = (dragMode == DragMode::move && ! dragMovedBeyondThreshold);
         const bool didTransformBounds  = dragMovedBeyondThreshold;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        const auto drop = petJamDragging()
+                        ? onPetJamDrop : decltype (onPetJamDrop) {};
+        const auto releaseScreen = e.getScreenPosition();
+        // Resolve the destination while the hand still holds the stage.
+        // Native throw/landing may snap the desktop window to a surface.
+        if (drop && drop (releaseScreen, petJamFeetOnScreen()))
+        {
+            carriedDragSuppressRepaint = false;
+            desktopFalling_ = perchedSurfaceTracked_ = false;
+            dragMode = DragMode::none;
+            resizeEdge = Edge::none;
+            dragMovedBeyondThreshold = false;
+            releasedPointer_ = releaseScreen;
+            waitingForPointerMove_ = true;
+            hoverGraceTicks_ = 0;
+            setFocusVisual (false);
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            if (motionMode == MotionMode::carried) switchMotionMode (MotionMode::patrol);
+            hasQueuedPetDirty = false;
+            repaintSelfAndParent();
+            return;
+        }
+       #endif
 
         // 拎起松手：蛋阶段松手后继续原地悬空（但确保位于显示器可视工作区内）；已孵化小宠则触发全屏高空自由落体 + 轻抛抛物线落回平台/任务栏！
         if (isInEggPhase() && didTransformBounds && stageCallbacks_.moveWindowTopLeft != nullptr)
@@ -3294,6 +3896,17 @@ void VirtuPetModule::setOfflineDeterministicClock (bool enabled)
 
 void VirtuPetModule::advanceOfflineTimeTo (double simTimeSeconds)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (stored_)
+    {
+        if (offlineDeterministicClock_)
+        {
+            offlineClockInitialized_ = true;
+            offlineLastSimTimeSec_ = simTimeSeconds;
+        }
+        return;
+    }
+   #endif
     if (! offlineDeterministicClock_)
         setOfflineDeterministicClock (true);
 
@@ -3344,7 +3957,11 @@ void VirtuPetModule::setSimulationPaused (bool paused)
 
 void VirtuPetModule::updateSimulationTimer()
 {
-    if (offlineDeterministicClock_ || simulationPaused_ || minimised_)
+    if (offlineDeterministicClock_ || simulationPaused_ || minimised_
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        || stored_
+       #endif
+       )
         stopTimer();
     else
         startTimerHz (juce::jmax (1, currentVisualHz));
@@ -3352,6 +3969,9 @@ void VirtuPetModule::updateSimulationTimer()
 
 void VirtuPetModule::timerCallback()
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (stored_) return;
+   #endif
     if ((simulationPaused_ || minimised_) && ! offlineDeterministicClock_)
     {
         stopTimer();
@@ -3403,6 +4023,15 @@ void VirtuPetModule::stepSimulationTick()
     switchMotionMode (evaluateAutoMotionMode());
 
     stepAudioReactivity();
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    // The room already drives the feet from its live signal. Keep native
+    // audio feedback, but avoid a second bounce sliding off the needle.
+    if (jamAnchored_)
+    {
+        beatBounceOffsetY_ = beatBounceVy_ = clipShakeOffsetX_ = 0.0f;
+        beatSquashTicks_ = landingSquashTicks_ = 0;
+    }
+   #endif
     stepCompanionBondTime ((double) currentTickDtSec,
                            (signalLevel01 > 0.02f || audioTelemetry_.bassEnergy01 > 0.20f));
     stepMusicTasteProfile ((double) currentTickDtSec,
@@ -3421,7 +4050,12 @@ void VirtuPetModule::stepSimulationTick()
     // 穿底模式防“以为卡死”提示：穿底期间鼠标在小宠身上停留 >= 1.5s 时，轻声弹出“已开启鼠标穿透 · 请从系统托盘恢复”
     if (clickThroughHintCooldownTicks_ > 0)
         --clickThroughHintCooldownTicks_;
-    if (taskbarClickThrough_ && ! offlineDeterministicClock_ && isShowing())
+    const bool stageShowing = isShowing()
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        || (roomSurface_ && roomSurface_->isShowing())
+       #endif
+        ;
+    if (taskbarClickThrough_ && ! offlineDeterministicClock_ && stageShowing)
     {
         const auto scr = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
         const auto loc = getLocalPoint (nullptr, scr);
@@ -3455,7 +4089,7 @@ void VirtuPetModule::stepSimulationTick()
     // #6 拿零食逗宠光标跟随模式：
     //   ① 地面无锚定道具时，鼠标移出左右边缘会平滑牵引桌宠沿整条任务栏/平台一路追跑，不再被 260px 空气墙卡死；
     //   ② 碰到屏幕/平台尽头、上下顶底边界或地面有道具锚定时，立即点亮硬边像素碰撞条与箭头提示！
-    if (snackBaitActive_ && snackBaitCursorFollowMode_ && ! offlineDeterministicClock_ && isShowing())
+    if (snackBaitActive_ && snackBaitCursorFollowMode_ && ! offlineDeterministicClock_ && stageShowing)
     {
         const auto scr = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
         auto loc = getLocalPoint (nullptr, scr);
@@ -3524,6 +4158,9 @@ void VirtuPetModule::stepSimulationTick()
     if (medicineCureFxTicks_ > 0)      --medicineCureFxTicks_;
     if (landingSquashTicks_ > 0)
         --landingSquashTicks_;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (roomSquashTicks_ > 0) --roomSquashTicks_;
+   #endif
     if (beatSquashTicks_ > 0)
         --beatSquashTicks_;
 
@@ -4010,6 +4647,9 @@ void VirtuPetModule::onAnimationFinished()
 
         case MotionMode::hatching:
             handleEggHatchedToGround();
+            // The dex ignores eggs. Register after the actual transition
+            // to falling or patrol, including desktop and room residents.
+            syncCurrentPetToDex();
             break;
 
         case MotionMode::toilet:
@@ -4062,8 +4702,7 @@ void VirtuPetModule::onAnimationFinished()
 
 void VirtuPetModule::handleEggHatchedToGround()
 {
-    // 破壳瞬间立即记入 20 种精灵像素图鉴并撒出庆祝星屑
-    syncCurrentPetToDex();
+    // 播放破壳星屑。结束蛋阶段后再登记图鉴。
     y2k::ach::reportPetHatched();
     const auto sz = getScaledFrameSize (getCurrentFrame());
     spawnFeedParticles (petGroundAnchorX, petPos.y + (float) sz.y * 0.35f, 6, false, true);
@@ -4075,6 +4714,20 @@ void VirtuPetModule::handleEggHatchedToGround()
         hatchGuideStage_      = 0;
         hatchGuideTimerTicks_ = 40; // 落地 ~2s 后先挥手自我介绍
     }
+
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    // A release may still be waiting for the next host tick to retire the
+    // native window. Ask the owner before starting any desktop physics.
+    const bool inRoom = onPetJamHatch && onPetJamHatch();
+    if (inRoom || petJamDragging())
+    {
+        desktopFalling_ = perchedSurfaceTracked_ = false;
+        switchMotionMode (petJamDragging() ? MotionMode::carried : MotionMode::patrol);
+        savePetStage();
+        repaintSelfAndParent();
+        return;
+    }
+   #endif
 
     if (stageCallbacks_.getWindowScreenBounds
         && stageCallbacks_.getMonitorWorkArea
@@ -4114,12 +4767,18 @@ void VirtuPetModule::handleEggHatchedToGround()
 
 void VirtuPetModule::setSignalLevel01 (float level01) noexcept
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (stored_) return;
+   #endif
     signalLevel01 = juce::jlimit (0.0f, 1.0f, level01);
     audioTelemetry_.rmsLevel01 = signalLevel01;
 }
 
 void VirtuPetModule::setAudioTelemetry (const AudioTelemetry& telemetry) noexcept
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (stored_) return;
+   #endif
     const float clampedRms  = juce::jlimit (0.0f, 1.0f, telemetry.rmsLevel01);
     const float clampedBass = juce::jlimit (0.0f, 1.0f, telemetry.bassEnergy01);
     const float clampedMid  = juce::jlimit (0.0f, 1.0f, telemetry.midEnergy01);
@@ -4421,6 +5080,9 @@ bool VirtuPetModule::tryShiftDesktopWindowX (float deltaPx, bool& hitEdgeOut)
 
 bool VirtuPetModule::panDesktopWindowForSnackTease (float deltaPx, bool& hitEdgeOut)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (jamAnchored_ || shopVisible_) { hitEdgeOut = false; return false; }
+   #endif
     hitEdgeOut = false;
     // 地面已有静止道具（磁带/弹力球/便便/零食/节拍音符）时必须保持原地锚定，绝不带跑地面元素
     if (desktopFalling_
@@ -5534,6 +6196,9 @@ void VirtuPetModule::enqueuePetDirtyRepaint (juce::Rectangle<int> area)
 // 所以在这里显式转换坐标并调父组件 repaint()。
 void VirtuPetModule::repaintSelfAndParent (juce::Rectangle<int> localRect)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (hasPinnedHud()) pinnedHud_->repaint();
+   #endif
     localRect = localRect.getIntersection (getLocalBounds());
     if (localRect.isEmpty())
         return;
@@ -5957,6 +6622,11 @@ void VirtuPetModule::stepPatrolAction()
 {
     if (motionMode != MotionMode::patrol)
         return;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    // Native patrol includes jumps and bond actions even with walking
+    // disabled. While visiting a room only its props animate.
+    if (jamAnchored_ && ! petJamUsesNativeAction()) return;
+   #endif
 
     // #6 悬空拿零食逗宠：小宠仰头锁定鼠标指针，左右小跑跟追 + 原地兴奋踮脚跳！
     if (snackBaitActive_)
@@ -6273,6 +6943,19 @@ void VirtuPetModule::restorePersistentState (const juce::String& savedRoleName,
 juce::ValueTree VirtuPetModule::saveModuleSpecificState() const
 {
     juce::ValueTree st ("state");
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    st.setProperty ("petIdentity", petIdentity_, nullptr);
+    st.setProperty ("petStored", stored_, nullptr);
+    // The species is selected before the shell opens, so roleName alone
+    // cannot tell a saved egg from a fully hatched pet of that species.
+    if (isInEggPhase())
+    {
+        st.setProperty ("eggPhase", motionMode == MotionMode::egg ? 1 : 2, nullptr);
+        st.setProperty ("eggStyleId", eggStyleId, nullptr);
+        st.setProperty ("eggFrame", currentFrameIdx, nullptr);
+        st.setProperty ("eggFrameTime", frameAccumSec, nullptr);
+    }
+   #endif
     st.setProperty ("intimacySchemaVersion",    2, nullptr);
     st.setProperty ("intimacyPoints",           intimacyPoints_, nullptr);
     st.setProperty ("intimacyLevel",            getIntimacyLevel(), nullptr);
@@ -6439,6 +7122,24 @@ void VirtuPetModule::restoreModuleSpecificState (const juce::ValueTree& state)
             health = juce::jlimit (0.0f, 100.0f, (float) (double) state.getProperty ("health", (double) health));
     }
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    const auto savedId = state.getProperty ("petIdentity").toString().trim();
+    if (savedId.length() == 32 && savedId.containsOnly ("0123456789abcdefABCDEF")
+        && ! juce::Uuid (savedId).isNull())
+        petIdentity_ = savedId.toLowerCase();
+
+    const auto phase = (int) state.getProperty ("eggPhase", 0);
+    if ((phase == 1 || phase == 2)
+        && loadRandomEggFrames (eggFrames, eggStyleId, (int) state.getProperty ("eggStyleId", 0)))
+    {
+        motionMode = phase == 1 ? MotionMode::egg : MotionMode::hatching;
+        currentFrameIdx = phase == 1 ? 0 : juce::jlimit (0, 3, (int) state.getProperty ("eggFrame", 0));
+        frameAccumSec = juce::jlimit (0.f, .999999f, (float) state.getProperty ("eggFrameTime", 0.0));
+        hasPetPosition = false;
+        desktopFalling_ = false;
+    }
+    setPetStored ((bool) state.getProperty ("petStored", false));
+   #endif
     intimacyPoints_ = restoredPts;
     if (! isInEggPhase() && roleName.isNotEmpty())
         syncCurrentPetToDex();
@@ -6626,6 +7327,13 @@ void VirtuPetModule::stepWander()
     const float minPlayY = juce::jmin ((float) playArea.getY(), floorY);
     petPos.x = juce::jlimit (minX, maxX, petGroundAnchorX - halfW);
     petPos.y = juce::jlimit (minPlayY, floorY, petPos.y);
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (jamAnchored_ && ! petJamUsesNativeAction())
+    {
+        petGroundAnchorX = (float) (getWidth() / 2);
+        petPos = { petGroundAnchorX - (float) (sz.x / 2), floorY };
+    }
+   #endif
 
     const auto newPetBounds = getCurrentPetVisualBounds();
     const bool moved = std::abs (petPos.x - oldPos.x) > 0.01f || std::abs (petPos.y - oldPos.y) > 0.01f;
@@ -6724,6 +7432,9 @@ VirtuPetModule::HoverPillLayout VirtuPetModule::computeHoverPillLayout() const
     const int py = juce::jlimit (outerMarginY, juce::jmax (outerMarginY, getHeight() - pillH - outerMarginY), stableVisualHeadTop - pillH - 6);
 
     out.pillBounds = { px, py, pillW, pillH };
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (hasPinnedHud()) out.pillBounds.setPosition (pinnedHud_->origin());
+   #endif
     out.innerBounds = out.pillBounds
                           .withTrimmedLeft (activeInsets.left)
                           .withTrimmedRight (activeInsets.right)
@@ -6734,7 +7445,10 @@ VirtuPetModule::HoverPillLayout VirtuPetModule::computeHoverPillLayout() const
         return out;
 
     auto rem = out.innerBounds;
-    const int topRowH = juce::jmin (out.wrappedTwoButtonRows ? 14 : 15, juce::jmax (10, rem.getHeight() / 3));
+    int topRowH = juce::jmin (out.wrappedTwoButtonRows ? 14 : 15, juce::jmax (10, rem.getHeight() / 3));
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (hasShopControls()) topRowH = juce::jlimit (topRowH, 16, rem.getHeight() - (out.wrappedTwoButtonRows ? 35 : 19));
+   #endif
     out.topRow = rem.removeFromTop (topRowH);
     rem.removeFromTop (juce::jmin (3, juce::jmax (1, rem.getHeight() - 14)));
 
@@ -6744,6 +7458,13 @@ VirtuPetModule::HoverPillLayout VirtuPetModule::computeHoverPillLayout() const
         const int maxBadgeW = juce::jmax (24, topSlice.getWidth() / 2);
         const int badgeW = juce::jmin (42, maxBadgeW);
         out.intimacyBadge = topSlice.removeFromRight (juce::jmin (badgeW, topSlice.getWidth()));
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (hasShopControls() && onPetPinballOpen && topSlice.getWidth() >= 76)
+        {
+            topSlice.removeFromRight (3);
+            out.pinballBtn = topSlice.removeFromRight (juce::jmin (56, topSlice.getWidth() - 25));
+        }
+       #endif
         if (topSlice.getWidth() > 20)
             out.barsArea = topSlice.withTrimmedRight (3);
     }
@@ -6845,6 +7566,13 @@ VirtuPetModule::HoverPillLayout VirtuPetModule::computeHoverPillLayout() const
         out.menuBtn = { ux, utilRow.getY(), juce::jmin (menuW, utilRow.getRight() - ux), utilRow.getHeight() };
     }
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (hasShopControls() && out.feedBtn.getWidth() >= 76)
+    {
+        out.shopBtn = out.feedBtn.removeFromRight (juce::jmin (66, out.feedBtn.getWidth() - 34));
+        out.feedBtn.removeFromRight (3);
+    }
+   #endif
     return out;
 }
 
@@ -6910,6 +7638,9 @@ juce::Rectangle<int> VirtuPetModule::computeSpeechBubbleBounds() const
                                         bubbleH);
     bubble = bubble.withX (juce::jlimit (2, juce::jmax (2, getWidth() - bubble.getWidth() - 2), bubble.getX()));
     bubble = bubble.withY (juce::jlimit (2, juce::jmax (2, getHeight() - bubble.getHeight() - 2), bubble.getY()));
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    bubble = fitRoomSpeech (bubble, drawX, drawY, drawW);
+   #endif
     return bubble;
 }
 
@@ -6920,6 +7651,9 @@ juce::Rectangle<int> VirtuPetModule::getFloatingHudPillBounds() const
 
 juce::Rectangle<int> VirtuPetModule::getHoverHudBridgeBounds() const
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (hasPinnedHud()) return {};
+   #endif
     if (! focused)
         return {};
     const auto pill = getFloatingHudPillBounds();
@@ -7002,6 +7736,20 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
                << " " << getIntimacyTierTitle() << ")";
     }
     menu.addSectionHeader (header);
+
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (hasShopControls())
+    {
+        if (onPetPinballOpen) menu.addItem (1202, juce::String::fromUTF8 ("弹珠台"));
+        if (onRoomSpeechChange)
+            menu.addItem (1203, y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh")
+                                ? juce::String::fromUTF8 ("房间对话气泡") : juce::String ("Room speech bubbles"),
+                          true, roomSpeechEnabled);
+        menu.addItem (1201, juce::String::fromUTF8 ("商店 / 换装    ") + juce::String (jamCoins_)
+                             + juce::String::fromUTF8 (" 金币"));
+        menu.addSeparator();
+    }
+   #endif
 
     if (! isInEggPhase())
     {
@@ -7121,16 +7869,28 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
     {
         menu.addSeparator();
         if (canMinimise)
-            menu.addItem (35, y2k::tr ("Minimise Pet"));
+        {
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            if (onPetStoreRequest)
+                menu.addItem (35, y2k::i18n::getCurrentLanguageCode().startsWith ("zh")
+                                     ? juce::String::fromUTF8 ("放回精灵仓") : juce::String ("Store this pet"));
+            else
+           #endif
+                menu.addItem (35, y2k::tr ("Minimise Pet"));
+        }
         if (canRemove)
             menu.addItem (3, y2k::tr ("Remove Pet..."));
     }
 
     const auto anchorScreenRect = localAreaToGlobal (juce::Rectangle<int> (localPos.x, localPos.y, 1, 1));
+    juce::Component* menuTarget = this;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (roomSurface_) menuTarget = roomSurface_.getComponent();
+   #endif
     auto opts = juce::PopupMenu::Options()
-                    .withTargetComponent (this)
+                    .withTargetComponent (menuTarget)
                     .withTargetScreenArea (anchorScreenRect);
-    opts = PinkXP::withFullScreenMenuArea (opts, *this);
+    opts = PinkXP::withFullScreenMenuArea (opts, *menuTarget);
 
     popupMenuOpen_ = true;
     juce::Component::SafePointer<VirtuPetModule> safeThis (this);
@@ -7142,6 +7902,25 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         safeThis->popupMenuOpen_ = false;
         if (result <= 0)
             return;
+
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (result == 1203 && safeThis->onRoomSpeechChange)
+        {
+            safeThis->roomSpeechEnabled = ! safeThis->roomSpeechEnabled;
+            safeThis->onRoomSpeechChange();
+            return;
+        }
+        if (result == 1202 && safeThis->hasShopControls())
+        {
+            if (auto open = safeThis->onPetPinballOpen) open();
+            return;
+        }
+        if (result == 1201 && safeThis->hasShopControls())
+        {
+            if (auto open = safeThis->onPetShopOpen) open();
+            return;
+        }
+       #endif
 
         if (result == 1)
             safeThis->triggerInteractiveFeedOrPat (localPos, true);
@@ -7258,6 +8037,19 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
 ModulePanel::HoverHelp VirtuPetModule::getHoverHelp (juce::Point<int> localPos) const
 {
     HoverHelp h;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (shopVisible_) return h;
+    if (focused && computeHoverPillLayout().pinballBtn.contains (localPos))
+    {
+        h.text = juce::String::fromUTF8 ("弹珠台 · 空格蓄力，左右方向键拨动挡板");
+        return h;
+    }
+    if (focused && computeHoverPillLayout().shopBtn.contains (localPos))
+    {
+        h.text = juce::String::fromUTF8 ("商店 / 换装 · ") + juce::String (jamCoins_) + juce::String::fromUTF8 (" 金币");
+        return h;
+    }
+   #endif
 
     if (focused && getFeedButtonBounds().contains (localPos))
     {
@@ -7933,6 +8725,9 @@ int VirtuPetModule::tryGrantFeedBondPoints (int requestedPoints, bool& outHitDai
 
 void VirtuPetModule::stepCompanionBondTime (double dtSec, bool musicActive)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (stored_) return;
+   #endif
     if (dtSec <= 0.0)
         return;
 
@@ -9384,10 +10179,19 @@ void VirtuPetModule::showConfirmOverlay()
     if (confirmOverlay != nullptr) return;
 
     auto* ws = getParentComponent();
+    auto area = getBounds();
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (roomSurface_)
+    {
+        ws = roomSurface_.getComponent();
+        area = ws->getLocalBounds();
+        setFocusVisual (false);
+    }
+   #endif
     if (ws == nullptr) return;
 
     confirmOverlay = std::make_unique<VirtuPetConfirmOverlay> (
-        getBounds(),  // 模块在 workspace 坐标系中的矩形
+        area,
 
         // 确认 → 删除模块
         [this]()
@@ -9409,6 +10213,9 @@ void VirtuPetModule::showConfirmOverlay()
             self->repaintSelfAndParent();
         });
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (roomSurface_) confirmOverlay->getProperties().set ("petjam.roomInput", true);
+   #endif
     ws->addAndMakeVisible (*confirmOverlay);
     confirmOverlay->toFront (false);
 }
@@ -9431,6 +10238,9 @@ void VirtuPetModule::setNowPlayingTrack (const juce::String& title,
                                          bool isPlaying,
                                          bool trackRestarted)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (stored_) return;
+   #endif
     if (! isPlaying || title.trim().isEmpty())
         return;
 
@@ -10493,6 +11303,9 @@ void VirtuPetModule::drawPlayAreaBoundaryOverlay (juce::Graphics& g, int stageBo
 // ==========================================================
 bool VirtuPetModule::tryAutonomousPlatformHopNow (bool forceForTest)
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (jamAnchored_ || shopVisible_) return false;
+   #endif
     if (isInEggPhase()
         || (motionMode != MotionMode::patrol && motionMode != MotionMode::eating)
         || desktopFalling_

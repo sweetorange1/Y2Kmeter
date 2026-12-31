@@ -985,6 +985,22 @@ ModulePanel::~ModulePanel()
         syncDrawerDismissListeners();
 }
 
+namespace
+{
+    // The room overlay and its HUD forward these gestures to the pet. Keep
+    // raising the host panel on press, but don't dispatch the gesture twice.
+    bool isPetRoomInput (const juce::MouseEvent& e)
+    {
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        return e.originalComponent != nullptr
+            && (bool) e.originalComponent->getProperties().getWithDefault ("petjam.roomInput", false);
+       #else
+        juce::ignoreUnused (e);
+        return false;
+       #endif
+    }
+}
+
 void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
 {
     auto* origin = e.originalComponent;
@@ -995,7 +1011,7 @@ void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
 
     // 纯仪表隐藏态或独立浮动窗口下右键模块内部任意子组件（如计算器按键、MilkDrop GLView）
     // → 统一透传给 panel.onRightClick（保留 Winamp / VirtuPet 自定义无框模块的专属右键菜单，不干扰 TextEditor）
-    if (e.mods.isPopupMenu()
+    if (e.mods.isPopupMenu() && ! isPetRoomInput (e)
         && (panel.isMeterOnlyMode() || panel.isFloating()
             || (PinkXP::isInteractiveOverlay (PinkXP::getBackdropMode())
                 && panel.hostWorkspace_ != nullptr && panel.hostWorkspace_->onRestoreInterface
@@ -1020,7 +1036,7 @@ void ModulePanel::ChildClickToFront::mouseDoubleClick (const juce::MouseEvent& e
     auto* origin = e.originalComponent;
     if (origin == nullptr || origin == &panel || origin == panel.altDragShield_.get() || ! panel.isParentOf (origin))
         return;
-    if (panel.isComponentInControlDrawer (origin))
+    if (panel.isComponentInControlDrawer (origin) || isPetRoomInput (e))
         return;
 
     // 跳过标准交互子控件（按钮 / 滑块 / 文本框 / 下拉框 / 滚动条 / 列表），
@@ -1044,6 +1060,8 @@ void ModulePanel::ChildClickToFront::mouseDoubleClick (const juce::MouseEvent& e
 void ModulePanel::ChildClickToFront::mouseWheelMove (const juce::MouseEvent& e,
                                                      const juce::MouseWheelDetails& wheel)
 {
+    if (isPetRoomInput (e))
+        return;
     panel.tryHandleCtrlWheelEvent (e, wheel, /*fromChildListener=*/ true);
 }
 

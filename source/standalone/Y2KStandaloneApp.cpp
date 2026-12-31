@@ -54,6 +54,7 @@
 #include "../perf/PerformanceCounterSystem.h"
 #include "../diag/Y2KDiagLog.h"
 #include "../Y2KLogging.h"
+#include "../PetJamProfile.h"
 
 // 主题持久化：从 settings 读取/写回 PinkXP 全局主题 id
 #include "../ui/PinkXPStyle.h"
@@ -259,7 +260,7 @@ class Y2KStandaloneApp  : public juce::JUCEApplication,
 public:
     static bool supportsLoginLaunch()
     {
-       #if defined(Y2K_LIVE_VISUAL_PREVIEW)
+       #if defined(Y2K_LIVE_VISUAL_PREVIEW) || defined(Y2K_PETJAM_INTEGRATED)
         return false;
        #else
         return y2k::standalone::isAutostartPlatformSupported();
@@ -270,14 +271,16 @@ public:
     {
         juce::PropertiesFile::Options options;
         options.applicationName = getApplicationName();
-       #if defined(Y2K_LIVE_VISUAL_PREVIEW) && JUCE_WINDOWS
+       #if (defined(Y2K_LIVE_VISUAL_PREVIEW) || defined(Y2K_PETJAM_INTEGRATED)) && JUCE_WINDOWS
         // Keep the preview from changing the installed program's startup registration.
         ::SetEnvironmentVariableW(L"Y2KM_DISABLE_OS_AUTOSTART", L"1");
         _wputenv_s(L"Y2KM_DISABLE_OS_AUTOSTART",L"1");
        #endif
         options.filenameSuffix      = ".settings";
         options.osxLibrarySubFolder = "Application Support";
-       #if JUCE_LINUX || JUCE_BSD
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        options.folderName          = y2k::profile::previewFolder();
+       #elif JUCE_LINUX || JUCE_BSD
         options.folderName          = "~/.config";
        #else
         options.folderName          = "";
@@ -286,8 +289,79 @@ public:
         appProperties.setStorageParameters (options);
     }
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    bool prepareRoomProfile()
+    {
+        const auto& options = appProperties.getStorageParameters();
+        if (options.getDefaultFile().existsAsFile())
+            return true;
+
+        // Import the newest workspace once. Write its settings last, so a
+        // failed sidecar copy can be retried without replacing any pets.
+        const auto qa = y2k::profile::isQa();
+        const auto root = y2k::profile::appDataRoot();
+        for (const int revision : { 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 })
+        {
+            const auto id = juce::String (revision);
+            const auto old = root.getSiblingFile ("Y2Kmeter_Rooms_R" + id + (qa ? "_QA" : ""));
+            const auto prefsFile = old.getChildFile ("Y2Kmeter Rooms R" + id + (qa ? " QA.settings" : ".settings"));
+            if (! prefsFile.existsAsFile()) continue;
+            const auto xml = juce::XmlDocument::parse (prefsFile);
+            if (! xml || ! xml->hasTagName ("PROPERTIES"))
+                return false;
+            const auto copyOnce = [] (const juce::File& src, const juce::File& dst)
+            {
+                if (dst.existsAsFile()) return true;
+                if (dst.getParentDirectory().createDirectory().failed()) return false;
+                juce::TemporaryFile temp (dst);
+                return src.copyFileTo (temp.getFile()) && ! dst.exists() && temp.overwriteTargetFileWithTemporary();
+            };
+            for (const auto* name : { "pet-room.json", "pet-wallet.json", "Y2Kmeter/virtupet_dex.xml",
+                                      "Y2Kmeter/module_sticky_backup.settings", "Y2Kmeter/winamp_profile.settings" })
+            {
+                const auto src = old.getChildFile (name);
+                if (src.existsAsFile() && ! copyOnce (src, root.getChildFile (name))) return false;
+            }
+            return copyOnce (prefsFile, options.getDefaultFile());
+        }
+
+        if (! qa)
+        {
+            auto previous = y2k::profile::appDataRoot().getSiblingFile ("Y2Kmeter_Rooms_R11")
+                .getChildFile ("Y2Kmeter Rooms R11.settings");
+            if (! previous.existsAsFile())
+                previous = y2k::profile::appDataRoot().getSiblingFile ("Y2Kmeter_Rooms_R10")
+                    .getChildFile ("Y2Kmeter Rooms R10.settings");
+            if (! previous.existsAsFile())
+                previous = y2k::profile::appDataRoot().getSiblingFile ("Y2Kmeter_Rooms_R9")
+                    .getChildFile ("Y2Kmeter Rooms R9.settings");
+            if (! previous.existsAsFile())
+                previous = y2k::profile::appDataRoot().getSiblingFile ("Y2Kmeter_Rooms_R8")
+                    .getChildFile ("Y2Kmeter Rooms R8.settings");
+            if (! previous.existsAsFile())
+                previous = y2k::profile::appDataRoot().getSiblingFile ("Y2Kmeter_Rooms_R7")
+                    .getChildFile ("Y2Kmeter Rooms R7.settings");
+            if (! previous.existsAsFile())
+                previous = y2k::profile::appDataRoot().getSiblingFile ("Y2Kmeter_Rooms_R6")
+                    .getChildFile ("Y2Kmeter Rooms R6.settings");
+            if (auto xml = juce::XmlDocument::parse (previous))
+                if (auto* prefs = appProperties.getUserSettings())
+                    for (auto* entry : xml->getChildWithTagNameIterator ("VALUE"))
+                    {
+                        const auto key = entry->getStringAttribute ("name");
+                        if (key == "filterState" || key == "ui.themeId" || key == "window.w" || key == "window.h")
+                            prefs->setValue (key, entry->getStringAttribute ("val"));
+                    }
+        }
+        return true;
+    }
+   #endif
+
     const juce::String getApplicationName() override {
-       #if defined(Y2K_LIVE_VISUAL_PREVIEW)
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        // JUCE also uses this name for its single-instance lock and IPC.
+        return y2k::profile::isQa() ? "Y2Kmeter Rooms R32 QA" : "Y2Kmeter Rooms R32";
+       #elif defined(Y2K_LIVE_VISUAL_PREVIEW)
         return "Y2Kmeter Live Visuals";
        #else
         return juce::CharPointer_UTF8 (JucePlugin_Name);
@@ -477,6 +551,18 @@ public:
             quit();
             return;
         }
+
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (! prepareRoomProfile())
+        {
+            bootAborted = true;
+            setApplicationReturnValue (1);
+            juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, getApplicationName(),
+                juce::String::fromUTF8 ("无法复制旧版存档。原存档已保留，请检查磁盘空间和读写权限后重试。"),
+                nullptr, juce::ModalCallbackFunction::create ([this] (int) { quit(); }));
+            return;
+        }
+       #endif
 
        #if JUCE_WINDOWS
         // 0.035) 孤立桌面右键「退出壁纸模式」清理兜底：若此前进程被强杀导致注册表残留而当前无运行实例，
@@ -673,6 +759,9 @@ public:
         // 1.07) 检测首启状态、系统自启动真实态与 Steam 独立启动日（老用户温和邀评资格，非 Steam 静默跳过）
         {
             auto& s = getUserSettings();
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            s.setValue ("ui.firstRunCompleted", true);
+           #endif
             const bool hasFirstRunKey = s.containsKey ("ui.firstRunCompleted");
             const bool firstRunKeyVal = s.getBoolValue ("ui.firstRunCompleted", false);
             const bool hadExistingUserSettings = s.containsKey ("filterState")
@@ -1258,8 +1347,8 @@ public:
                     minimizeToTray_   = getUserSettings().getBoolValue ("ui.minimizeToTray",   false);
                     closeToTray_      = getUserSettings().getBoolValue (kCloseToTrayKey,       kCloseToTrayDefault);
                     closePromptMuted_ = getUserSettings().getBoolValue ("ui.closePromptMuted", false);
-                   #if JUCE_MAC
-                    // macOS：右上角 [×] 只有「关闭」一个功能，不弹收起到托盘提示、不藏入菜单栏
+                   #if JUCE_MAC || defined(Y2K_PETJAM_INTEGRATED)
+                    // macOS 和 PetJam 体验版直接关闭，不弹收起提示。
                     closeToTray_      = false;
                     closePromptMuted_ = true;
                    #endif
@@ -1373,10 +1462,15 @@ public:
                 ? displays.getPrimaryDisplay()->userArea
                 : juce::Rectangle<int> (0, 0, 1280, 720);
 
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            mainWindow->setBounds (userArea.withSizeKeepingCentre (juce::jmin (1210, userArea.getWidth()),
+                                                                    juce::jmin (606, userArea.getHeight())));
+           #else
             auto b = mainWindow->getBounds();
             const int w = juce::jmin (b.getWidth(),  userArea.getWidth());
             const int h = juce::jmin (b.getHeight(), userArea.getHeight());
             mainWindow->setBounds (userArea.getX(), userArea.getY(), w, h);
+           #endif
         }
 
         // 6) 窗口显示。
@@ -1603,6 +1697,7 @@ public:
         startTimer (1000);
        #endif
 
+       #if ! defined(Y2K_PETJAM_INTEGRATED)
         // 6.6) P01 Round 2：统一使用独立非云端 Y2Kmeter.telemetry（与 VST3/AU 共享同一 UUID，
         //      绝不写入受 Steam Auto-Cloud 同步的 Y2Kmeter.settings；首次升级一次性无损迁移旧 UUID）
         {
@@ -1616,6 +1711,7 @@ public:
                 clientId, persistedDay, juce::Time::currentTimeMillis(), sessionSalt, persistedChannel);
             dailyTelemetryTimer_.startTimer (60 * 1000);
         }
+       #endif
 
         if (cachedEditor != nullptr)
         {
@@ -1751,6 +1847,7 @@ public:
             });
         }
 
+       #if ! defined(Y2K_PETJAM_INTEGRATED)
         // 异步触发遥测 + 更新检查（延迟 3 秒，避免与首帧渲染争抢资源）
         //   · 授权状态由安装包写入注册表，LoadFromRegistry() 读取；
         //   · 默认未授权（不发送数据），仅安装时勾选同意后才启用。
@@ -1816,6 +1913,7 @@ public:
                     });
             });
         }
+       #endif
     }
 
     // --------------------------------------------------
@@ -6471,6 +6569,10 @@ private:
         if (shuttingDown_)
             return;
 
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        // A loaded player or floating pet would normally keep the process alive.
+        requestRealQuit();
+       #else
         y2k::standalone::MainWindowClosePolicyInput policyIn;
        #if JUCE_MAC
         policyIn.isMacOs = true;
@@ -6516,6 +6618,7 @@ private:
                 requestRealQuit();
                 return;
         }
+       #endif
     }
 
     void showCloseActionDialog (bool restoreMainOnCancel = false,

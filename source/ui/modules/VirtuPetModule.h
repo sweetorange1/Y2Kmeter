@@ -52,6 +52,69 @@ public:
     explicit VirtuPetModule (bool deferInitialRoleLoad = false);
     ~VirtuPetModule() override;
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    std::function<void()> onPetShopOpen, onPetPinballOpen;
+    std::function<void()> onRoomSpeechChange;
+    bool roomSpeechEnabled = true;
+    void setRoomSpeech (const juce::String& line);
+    bool petRoomPaused() const noexcept;
+    void setPetJamInventory (int coins, int outfit)
+    {
+        jamCoins_ = coins;
+        jamOutfit_ = outfit;
+        repaintSelfAndParent();
+    }
+    void showPetJamReward (int amount)
+    {
+        showInteractiveBubble (amount > 0 ? juce::String::fromUTF8 ("首次来玩  +") + juce::String (amount)
+                                           + juce::String::fromUTF8 (" 金币")
+                                         : juce::String::fromUTF8 ("存档写入失败"), 55);
+    }
+    std::function<bool(juce::Point<int>, juce::Point<int>)> onPetJamDrop;
+    // Only populated on menu commit. The room host consumes it once.
+    struct EggPlacement
+    {
+        juce::Component::SafePointer<ModulePanel> panel;
+        juce::Point<int> local;
+    };
+    EggPlacement eggPlacement;
+    std::function<bool()> onPetJamHatch;
+    std::function<juce::Image(const juce::Image&)> petJamFrame;
+    juce::Point<int> petJamFeetOnScreen() const;
+    void setPetRoomSurface (juce::Component*);
+    std::function<void()> onPetRoomRecall;
+    std::function<void()> onPetStoreRequest;
+    void syncPetStage();
+    void savePetStage() { if (stageCallbacks_.onPersistentStateChanged) stageCallbacks_.onPersistentStateChanged(); }
+    void setPetStored (bool);
+    bool isPetStored() const noexcept { return stored_; }
+    juce::String getPetIdentity() const { return petIdentity_; }
+    bool petRoomHidden() const { return stored_ || simulationPaused_ || hiddenInTray_ || minimised_; }
+    bool isPetRoomResident() const { return roomAttached_; }
+    juce::Point<int> petStageOrigin() const { return petScreenOrigin(); }
+    void setPetJamAnchor (juce::Point<int> feetScreen);
+    void clearPetJamAnchor();
+    bool petJamDragging() const;
+    int petJamOutfit() const { return jamOutfit_; }
+    bool petJamUsesNativeAction() const;
+    bool petRoomCanTalk() const noexcept
+    {
+        return roomSpeechEnabled && ! focused && ! popupMenuOpen_ && ! petRoomPaused() && ! petJamUsesNativeAction()
+            && interactiveBubbleTicks <= 0 && ! isInEggPhase();
+    }
+    float roomEnergy() const { return juce::jlimit (0.f, 1.f, 3.f * juce::jmax (signalLevel01, audioTelemetry_.rmsLevel01, audioTelemetry_.bassEnergy01)); }
+    float roomPan() const { return audioTelemetry_.stereoBalance; }
+    bool petRoomHearsAudio() const noexcept
+    {
+        return signalLevel01 > .005f || audioTelemetry_.rmsLevel01 > .003f || audioTelemetry_.bassEnergy01 > .02f;
+    }
+    juce::Image petJamOriginal() const { return getCurrentFrame(); }
+    juce::Image petJamDropFrame (bool landed) const;
+    void petJamTouchDown (bool highDrop);
+    juce::Component* pinnedHudForTest() const;
+    void setPetShopVisible (bool);
+   #endif
+
     // 供布局加载（ModuleWorkspace::loadLayoutFromTree）在调用 factory 期间延迟随机角色 PNG 解码，
     // 紧随其后的 restorePersistentState() 只解码目标存档角色一次（避免启动双倍 ~260 张 PNG 解码）。
     struct ScopedDeferInitialRoleLoad
@@ -155,6 +218,9 @@ public:
         std::function<void (bool)>                    onAutoHideFullscreenChanged;
         std::function<void ()>                        onPersistentStateChanged;
         std::function<void ()>                        onMinimiseRequested;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        std::function<void (bool)>                    onRoomHostedChanged;
+       #endif
         std::function<std::vector<LandingSurface>()>  getLandingSurfaces;
     };
 
@@ -568,10 +634,14 @@ private:
         juce::Rectangle<int> scaleBtn;
         juce::Rectangle<int> minimiseBtn;
         juce::Rectangle<int> menuBtn;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        juce::Rectangle<int> shopBtn, pinballBtn;
+       #endif
         bool wrappedTwoButtonRows = false;
     };
 
     HoverPillLayout computeHoverPillLayout() const;
+    void paintHoverPill (juce::Graphics&);
     juce::Rectangle<int> computeSpeechBubbleBounds() const;
 
     juce::Rectangle<int> getDeleteButtonBounds() const;
@@ -843,6 +913,29 @@ private:
     bool minimiseBtnPressed = false;
     bool menuBtnHovered = false;
     bool menuBtnPressed = false;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    bool hasShopControls() const;
+    struct PinnedHud;
+    std::unique_ptr<PinnedHud> pinnedHud_;
+    juce::Component::SafePointer<juce::Component> roomSurface_;
+    bool roomAttached_ = false;
+    bool petStageParked_ = false;
+    // A pet survives layout changes and can share a species with its siblings.
+    juce::String petIdentity_ { juce::Uuid().toString() };
+    bool stored_ = false;
+    bool hasPinnedHud() const;
+    void syncPinnedHud();
+    juce::Point<int> petScreenOrigin() const;
+    int roomSquashTicks_ = 0;
+    bool jamAnchored_ = false, shopVisible_ = false;
+    bool roomLine_ = false;
+    juce::Rectangle<int> fitRoomSpeech (juce::Rectangle<int> bubble, int drawX, int drawY, int drawW) const;
+    bool shopHovered_ = false, shopPressed_ = false;
+    bool pinballHovered_ = false, pinballPressed_ = false;
+    bool waitingForPointerMove_ = false;
+    juce::Point<int> releasedPointer_;
+    int jamOutfit_ = 0, jamCoins_ = 0;
+   #endif
     bool lvBadgeHovered = false;
     bool lvBadgePressed = false;
     bool popupMenuOpen_ = false;

@@ -1,4 +1,5 @@
 #include "source/ui/modules/VirtuPetDex.h"
+#include "source/PetJamProfile.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/LiquidGlass.h"
@@ -98,7 +99,7 @@ DexStore& DexStore::getInstance()
 
 juce::File DexStore::resolveDexFile() const
 {
-    auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    auto appData = y2k::profile::appDataRoot();
    #if JUCE_MAC
     auto dir = appData.getChildFile ("Application Support").getChildFile ("Y2Kmeter");
    #else

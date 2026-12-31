@@ -3872,6 +3872,39 @@ juce::Font TrackCardModule::makeScaledCardFont (float basePt, int maxHeightPx, i
     return font;
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+juce::Rectangle<float> TrackCardModule::RoomLabel::ink() const
+{
+    if (! font || row.isEmpty() || text.isEmpty()) return {};
+    // This work is lazy. Cards with no pets never measure labels here.
+    if (measured < 0.f) measured = juce::GlyphArrangement::getStringWidth (*font, text);
+    const auto rect = row.toFloat();
+    const float w = std::min (rect.getWidth(), measured);
+    const float h = std::min (rect.getHeight(), font->getHeight());
+    const float x = centred ? rect.getCentreX() - .5f * w : rect.getX();
+    return { x, rect.getCentreY() - .5f * h + PinkXP::opticalNudge (*font), w, h };
+}
+#endif
+
+void TrackCardModule::drawCardLabel (juce::Graphics& g, const juce::String& text,
+                                     juce::Rectangle<int> row, juce::Justification just,
+                                     const juce::Font& font, juce::Colour col,
+                                     bool useEllipses, bool title, juce::Colour halo)
+{
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    auto& label = title ? titleLabel_ : creditLabel_;
+    if (! label.font || *label.font != font || label.text != text)
+    {
+        label.measured = -1.f;
+        label.text = text;
+        label.font = font;
+    }
+    label.row = row;
+    label.centred = just.testFlags (juce::Justification::horizontallyCentred);
+   #endif
+    drawCardTextOptically (g, text, row, just, font, col, useEllipses, title, halo);
+}
+
 void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     if (contentBounds.isEmpty())
@@ -5026,7 +5059,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
 
     if ((! isInlineEditingActive() || inlineField_ != InlineEditField::title)
         && clipRc.intersects (titleHitRc_.expanded (4)))
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
+        drawCardLabel (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer)
         && clipRc.intersects (producerHitRc_.expanded (4)))
@@ -5039,7 +5072,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             pRc.removeFromLeft (PinkXP::ui (8));
         }
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        drawCardTextOptically (g, showProd, pRc, juce::Justification::centredLeft, prodFont,
+        drawCardLabel (g, showProd, pRc, juce::Justification::centredLeft, prodFont,
                                prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
@@ -5176,11 +5209,11 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         const auto prodFont  = makeScaledCardFont (9.8f,  juce::jmax (11, producerHitRc_.getHeight()), juce::Font::plain);
 
         if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-            drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
+            drawCardLabel (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
         if (! producerHitRc_.isEmpty() && prodText.isNotEmpty()
             && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
         {
-            drawCardTextOptically (g, prodText, producerHitRc_, juce::Justification::centredLeft, prodFont, pal.prodInk, true);
+            drawCardLabel (g, prodText, producerHitRc_, juce::Justification::centredLeft, prodFont, pal.prodInk, true);
         }
     }
     else
@@ -5191,7 +5224,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                       ? (titleText + juce::String ("  //  ") + prodText)
                                       : titleText;
         if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-            drawCardTextOptically (g, line, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
+            drawCardLabel (g, line, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
     }
 
     drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, true);
@@ -5288,13 +5321,13 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
 
     if ((! isInlineEditingActive() || inlineField_ != InlineEditField::title)
         && clipRc.intersects (titleHitRc_.expanded (4)))
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centred, titleFont, pal.titleInk, true, true, pal.selection);
+        drawCardLabel (g, titleText, titleHitRc_, juce::Justification::centred, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer)
         && clipRc.intersects (producerHitRc_.expanded (4)))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centred, prodFont,
+        drawCardLabel (g, showProd, producerHitRc_, juce::Justification::centred, prodFont,
                                prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
@@ -5511,12 +5544,12 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
     producerHitRc_   = pairRc;
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
+        drawCardLabel (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
+        drawCardLabel (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
                                prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
@@ -5700,7 +5733,7 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     const auto prodFont  = makeScaledCardFont (10.8f, juce::jmax (12, producerHitRc_.getHeight()), juce::Font::plain);
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
+        drawCardLabel (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     // 磁带 J-Card 标尺实线（随皮肤正交）
     drawSkinDivider (g, titleHitRc_.getX(), titleHitRc_.getBottom() - 1, titleHitRc_.getWidth(), 0, pal, false);
@@ -5708,7 +5741,7 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
+        drawCardLabel (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
                                prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
 
         // 第二条格线：复用 SkinCraft::drawGridLine（PixelXP 点阵 / Chrome&Modern&Glass 细实线 / Neon 虚线 / CRT 磷光准星线）
@@ -5852,12 +5885,12 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
     producerHitRc_   = pairRc;
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
+        drawCardLabel (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
+        drawCardLabel (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
                                prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.45f), true);
     }
 

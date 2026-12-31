@@ -1,4 +1,5 @@
 #include "source/ui/ModuleStickyBackup.h"
+#include "source/PetJamProfile.h"
 
 #include <algorithm>
 #include <mutex>
@@ -43,7 +44,7 @@ namespace
 
     juce::File resolveDefaultBackupFile()
     {
-        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+        auto dir = y2k::profile::appDataRoot();
        #if JUCE_MAC
         dir = dir.getChildFile ("Application Support");
        #endif

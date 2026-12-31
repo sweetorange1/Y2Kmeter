@@ -453,12 +453,14 @@ inline std::vector<juce::Rectangle<int>> solveResponsiveLayout (
             const int h = juce::jmin (targetCanvas.getHeight(), juce::jmax (1, it.refBounds.getHeight()));
             const double relCx = ((double) it.refBounds.getX() + (double) it.refBounds.getWidth()  * 0.5 - (double) refCanvas.getX()) * scaleX;
             const double relCy = ((double) it.refBounds.getY() + (double) it.refBounds.getHeight() * 0.5 - (double) refCanvas.getY()) * scaleY;
-            const int dstCx = targetCanvas.getX() + (int) std::llround (relCx);
-            const int dstCy = targetCanvas.getY() + (int) std::llround (relCy);
+            // Odd-sized decks have half-pixel centres. Round the origin only
+            // once so restoring at the same size cannot drift on each launch.
+            const int dstX  = targetCanvas.getX() + (int) std::llround (relCx - w * 0.5);
+            const int dstY  = targetCanvas.getY() + (int) std::llround (relCy - h * 0.5);
             const int maxX  = juce::jmax (targetCanvas.getX(), targetCanvas.getRight()  - w);
             const int maxY  = juce::jmax (targetCanvas.getY(), targetCanvas.getBottom() - h);
-            const int x     = juce::jlimit (targetCanvas.getX(), maxX, dstCx - w / 2);
-            const int y     = juce::jlimit (targetCanvas.getY(), maxY, dstCy - h / 2);
+            const int x     = juce::jlimit (targetCanvas.getX(), maxX, dstX);
+            const int y     = juce::jlimit (targetCanvas.getY(), maxY, dstY);
             out[i] = { x, y, w, h };
         }
         else

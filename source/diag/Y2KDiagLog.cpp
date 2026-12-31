@@ -13,6 +13,7 @@
 //      缓冲最多滞后 250ms。
 // =============================================================================
 #include "source/diag/Y2KDiagLog.h"
+#include "source/PetJamProfile.h"
 
 #include <JuceHeader.h>
 
@@ -251,7 +252,7 @@ namespace
         files.add (exeDir.getChildFile ("Y2Kmeter_diag_on.txt"));
         files.add (exeDir.getChildFile ("diag_on.txt"));
 
-        const auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+        const auto appData = y2k::profile::appDataRoot()
                                  .getChildFile ("Y2Kmeter");
         files.add (appData.getChildFile ("diag_on.txt"));
         files.add (appData.getChildFile ("Y2Kmeter_diag_on.txt"));
@@ -304,7 +305,7 @@ namespace
                                  .getChildFile ("Y2Kmeter_Diag");
         const auto documents = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                                    .getChildFile ("Y2Kmeter_Diag");
-        const auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+        const auto appData = y2k::profile::appDataRoot()
                                  .getChildFile ("Y2Kmeter").getChildFile ("Diag");
 
        #if JUCE_WINDOWS

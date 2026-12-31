@@ -821,6 +821,25 @@ void PhaseModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 // ----------------------------------------------------------
 // layoutContent
 // ----------------------------------------------------------
+#if defined(Y2K_PETJAM_INTEGRATED)
+juce::Point<float> PhaseModule::roomMarker (int zone) const
+{
+    if (zone == 1) return areaGonio.toFloat().getCentre();
+    if (zone == 2 && ! useCompactDial (areaDial))
+    {
+        const auto face = areaDial.reduced (6);
+        const float r = juce::jmin (face.getWidth() * .46f, (float) face.getHeight() - kDialReadoutReserve) - 4.f;
+        const auto theta = (.5f + .5f * smoothedCorr) * juce::MathConstants<float>::pi;
+        return { face.getCentreX() - r * std::cos (theta), face.getBottom() - r * std::sin (theta) };
+    }
+    const auto area = zone == 2 ? areaDial : zone == 3 ? areaWidth : areaBalance;
+    const auto rail = zone == 2 ? compactRail (area) : layoutBarRow (area).barRect.reduced (2).toFloat();
+    if (rail.isEmpty()) return area.toFloat().getCentre();
+    const float fraction = zone == 3 ? smoothedWidth : .5f + .5f * (zone == 2 ? smoothedCorr : smoothedBalance);
+    return { rail.getX() + rail.getWidth() * juce::jlimit (0.f, 1.f, fraction), rail.getCentreY() };
+}
+#endif
+
 void PhaseModule::layoutContent(juce::Rectangle<int> content)
 {
     const auto a = computeAreas (content);

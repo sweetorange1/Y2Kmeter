@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; struct MonitorRoomFixture; }
+#endif
+
 #include <JuceHeader.h>
 
 #include "source/ui/ModuleWorkspace.h"
@@ -21,6 +25,11 @@
 class SystemMonitorModule : public ModulePanel,
                             private juce::Timer
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+    friend struct y2k::petjam::MonitorRoomFixture;
+   #endif
+
 public:
     SystemMonitorModule();
     ~SystemMonitorModule() override;

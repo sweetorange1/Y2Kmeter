@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include "source/ui/ModuleWorkspace.h"
 #include "source/system/SystemMediaInfo.h"
@@ -33,6 +37,10 @@ class WinampModule : public ModulePanel,
                      public juce::FileDragAndDropTarget,
                      private juce::Timer
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+   #endif
+
 public:
     WinampModule();
     ~WinampModule() override;

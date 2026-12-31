@@ -118,7 +118,12 @@ public:
         if (returnIfNoPendingMessages && ! PeekMessage (&m, nullptr, 0, 0, PM_NOREMOVE))
             return false;
 
-        if (GetMessage (&m, nullptr, 0, 0) >= 0)
+       #if defined (Y2K_PETJAM_INTEGRATED)
+        const bool ready = takeWaitingUiMessage (m);
+       #else
+        constexpr bool ready = false;
+       #endif
+        if (ready || GetMessage (&m, nullptr, 0, 0) >= 0)
         {
            #if JUCE_MODULE_AVAILABLE_juce_gui_extra
             if (juce_offerEventToActiveXControl (m) != S_FALSE)
@@ -128,6 +133,13 @@ public:
             if (m.message == customMessageID && m.hwnd == juce_messageWindowHandle)
             {
                 dispatchMessages();
+               #if defined (Y2K_PETJAM_INTEGRATED)
+                if (JUCEApplicationBase::isStandaloneApp())
+                {
+                    inputBudget = 4;
+                    allowPaint = allowTimer = true;
+                }
+               #endif
             }
             else if (m.message == WM_QUIT)
             {
@@ -148,6 +160,10 @@ public:
                 }
 
                 TranslateMessage (&m);
+               #if defined (Y2K_PETJAM_INTEGRATED)
+                if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN)
+                    translatedKey = m.message == WM_KEYDOWN ? WM_CHAR : WM_SYSCHAR;
+               #endif
                 DispatchMessage (&m);
             }
         }
@@ -156,6 +172,49 @@ public:
     }
 
 private:
+   #if defined (Y2K_PETJAM_INTEGRATED)
+    // Y2K: A VBlank or GL lock callback can queue another batch before
+    // returning. Unfiltered GetMessage prioritises posted messages over
+    // hardware input, paints and timers, even when all three are overdue.
+    // Offer each a bounded turn between batches. Never dispatch recursively
+    // or bypass JUCE's modal, focus, translation and quit handling above.
+    bool takeWaitingUiMessage (MSG& m)
+    {
+        if (inputBudget > 0)
+        {
+            --inputBudget;
+            // A translated character is posted, not hardware input. Keep
+            // it ahead of a later click that might change keyboard focus.
+            if (translatedKey != 0)
+            {
+                if (PeekMessage (&m, nullptr, translatedKey, translatedKey + 1, PM_REMOVE))
+                    return true; // WM_[SYS]CHAR or WM_[SYS]DEADCHAR
+                translatedKey = 0;
+            }
+            if (PeekMessage (&m, nullptr, 0, 0, PM_REMOVE | PM_QS_INPUT))
+                return true;
+            inputBudget = 0;
+        }
+        if (allowPaint)
+        {
+            allowPaint = false;
+            if (PeekMessage (&m, nullptr, 0, 0, PM_REMOVE | PM_QS_PAINT))
+                return true;
+        }
+        if (allowTimer)
+        {
+            allowTimer = false;
+            if (PeekMessage (&m, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE | (QS_TIMER << 16)))
+                return true;
+        }
+        return false;
+    }
+
+    int inputBudget = 0;
+    UINT translatedKey = 0;
+    bool allowPaint = false, allowTimer = false;
+   #endif
+
     //==============================================================================
     static LRESULT CALLBACK messageWndProc (HWND h, UINT message, WPARAM wParam, LPARAM lParam) noexcept
     {

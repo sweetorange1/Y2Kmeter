@@ -304,6 +304,43 @@ namespace
     constexpr int kOscWaveColorCount = (int) kOscWaveColorRoster.size();
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam
+{
+// The room reads the same centreline as the CPU and GL renderers. In
+// particular, preserve the fractional phase in the pitch / slow-mo views.
+void scopeRoomContours (const std::vector<float>& left, const std::vector<float>& right,
+                        double offset, double span, juce::Rectangle<int> inner, int channel,
+                        float gainDb, float lineWidth, bool exclusiveSkin,
+                        std::array<std::vector<juce::Point<float>>, 2>& paths)
+{
+    for (auto& path : paths) path.clear();
+    if (left.size() < 2 || ! std::isfinite (offset) || ! std::isfinite (span) || span <= 0.) return;
+    const float gain = exclusiveSkin || std::abs (gainDb) > .05f ? std::pow (10.f, gainDb * .05f) : 1.f;
+    if (exclusiveSkin)
+    {
+        std::vector<float> unused;
+        y2k::exclusive::osc (unused, inner.toFloat(), left, right, offset, span,
+                             {}, {}, channel, gain, lineWidth, &paths);
+        return;
+    }
+    thread_local std::vector<y2k::osc::Point2f> raw, smooth;
+    for (int lane = 0; lane < 2; ++lane)
+    {
+        if (channel != 2 && channel != lane) continue;
+        const auto& samples = lane ? right : left;
+        if (samples.size() != left.size()) continue;
+        buildWaveSamplePoints (samples, offset, span, inner, (float) inner.getCentreY(),
+                               .45f * (float) inner.getHeight(), gain, raw);
+        y2k::osc::simplifyWavePointsPreservingPeaks (raw, smooth, .12f);
+        auto& path = paths[(size_t) lane];
+        path.reserve (smooth.size());
+        for (const auto& pt : smooth) path.push_back ({ pt.x, pt.y });
+    }
+}
+}
+#endif
+
 OscilloscopeModule::OscilloscopeModule(AnalyserHub& h)
     : GlDirectModuleBase(ModuleType::oscilloscope),
       hub(h)

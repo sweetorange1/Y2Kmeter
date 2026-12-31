@@ -14,6 +14,9 @@
 // 前向声明（把 ModuleWorkspace/ModulePanel/ModuleType 的头文件下沉到 .cpp，
 // 以规避 MSVC 多文件编译时 include guard 串扰的问题）
 class ModuleWorkspace;
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { class PetJamHost; }
+#endif
 class WindowTools;
 class GlobalSettings;
 class AppearancePanel;
@@ -841,6 +844,9 @@ private:
 
     // pimpl ：头里只用前向声明的指针，完整类型只在 .cpp 中可见
     std::unique_ptr<ModuleWorkspace> workspace;
+#if defined(Y2K_PETJAM_INTEGRATED)
+    std::unique_ptr<y2k::petjam::PetJamHost> petJam_;
+#endif
     std::unique_ptr<WindowTools> windowTools;
     std::unique_ptr<GlobalSettings> globalSettings;
     std::unique_ptr<AppearancePanel> appearancePanel;
@@ -1312,6 +1318,11 @@ private:
                              std::function<void(ModulePanel&, juce::Rectangle<int>)> onDock,
                              Y2KmeterAudioProcessorEditor* editor);
         ~FloatingModuleWindow() override;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        void setRoomResident (bool);
+        bool isRoomResident() const noexcept { return roomResident_; }
+        void setVisible (bool show) override { juce::DocumentWindow::setVisible (show && ! roomResident_); }
+       #endif
         void paint (juce::Graphics& g) override;
         void paintOverChildren (juce::Graphics& g) override;
         void closeButtonPressed() override;
@@ -1420,6 +1431,9 @@ private:
         ModulePanel& module_;
         juce::Component::SafePointer<ModulePanel> moduleSafe_;
         bool                 toyListenerAttached_ = false;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        bool roomResident_ = false, peerBeforeRoom_ = false;
+       #endif
         juce::Rectangle<int> savedBounds_;
         std::function<void(ModulePanel&, juce::Rectangle<int>)> onDock_;
         Y2KmeterAudioProcessorEditor* editor_;  // 用于 Milkdrop resize 时触发 GL 重绘 / dock 时恢复请求器

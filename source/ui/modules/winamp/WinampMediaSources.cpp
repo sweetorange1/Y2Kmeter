@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WinampMediaSources.h"
+#include "source/PetJamProfile.h"
 #include "source/ui/modules/winamp/WinampRadioStream.h"
 
 #include <algorithm>
@@ -204,7 +205,7 @@ namespace
 
         auto stream = std::make_shared<juce::WebInputStream> (juce::URL (urlStr), false);
         stream->withConnectionTimeout (kMediaHttpTimeoutMs)
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.9.2\r\nAccept: application/json, */*\r\n");
+               .withExtraHeaders ("User-Agent: Y2Kmeter/4.0.0\r\nAccept: application/json, */*\r\n");
 
         ScopedStreamReg guard (reg, stream, isCancelled);
         if (! guard.registered)
@@ -447,7 +448,7 @@ juce::File WinampPlaylistLibrary::getLibraryFile()
             return cfg.overrideFile;
     }
 
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    auto dir = y2k::profile::appDataRoot();
    #if JUCE_MAC
     dir = dir.getChildFile ("Application Support");
    #endif

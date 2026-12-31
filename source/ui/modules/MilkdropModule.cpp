@@ -10,6 +10,7 @@
   ==============================================================================
 */
 #include "MilkdropModule.h"
+#include "source/PetJamProfile.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
@@ -582,8 +583,7 @@ namespace
 
     static juce::File GetMilkdropAppDataRootForModule()
     {
-      auto base = juce::File::getSpecialLocation(
-          juce::File::userApplicationDataDirectory);
+      auto base = y2k::profile::appDataRoot();
      #if JUCE_MAC
       // JUCE 的 userApplicationDataDirectory 在 macOS 上返回 ~/Library，
       // 需与 ThemeLibrary / UiPrefs / Localisation / ModuleWorkspace 保持一致，

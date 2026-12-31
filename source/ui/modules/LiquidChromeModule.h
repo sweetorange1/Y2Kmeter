@@ -1,10 +1,19 @@
 #pragma once
+
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
 #include "source/ui/modules/LiveVisualModule.h"
 
 // A software-rasterised implicit surface. Audio stays in LiveVisualModule;
 // this module owns only motion, material and a bounded, reusable image.
 class LiquidChromeModule final : public LiveVisualModule
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+    bool closestPetDrop (juce::Point<float> feet, juce::Point<float>& point) const;
+   #endif
+
 public:
     explicit LiquidChromeModule (AnalyserHub&);
     ~LiquidChromeModule() override;

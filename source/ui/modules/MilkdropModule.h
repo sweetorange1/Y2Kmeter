@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <atomic>
 #include <functional>
@@ -207,6 +211,10 @@ private:
 class MilkdropModule : public ModulePanel,
                        public AnalyserHub::FrameListener
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+   #endif
+
 public:
     /**
      * @param hub 供拿 PCM 样本用。可选：若为 nullptr，模块显示"无音频输入"，
@@ -472,6 +480,10 @@ private:
                    private juce::OpenGLRenderer,
                    private juce::Timer
     {
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        friend struct y2k::petjam::DeviceProbe;
+       #endif
+
     public:
         explicit GLView(MilkdropModule& owner);
         ~GLView() override;

@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
+
 #include <JuceHeader.h>
 
 #include "source/analysis/AnalyserHub.h"
@@ -37,6 +41,10 @@
 class TempoKeyModule : public ModulePanel,
                        public AnalyserHub::FrameListener
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+   #endif
+
 public:
     explicit TempoKeyModule (AnalyserHub& hub);
     ~TempoKeyModule() override;

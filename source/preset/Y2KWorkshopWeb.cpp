@@ -4,6 +4,7 @@
 //   backend (zero Steamworks dependencies).
 // ============================================================================
 #include "source/preset/Y2KWorkshopWeb.h"
+#include "source/PetJamProfile.h"
 #include "source/preset/DeskShortCode.h"
 #include "source/ui/UiPrefs.h"
 
@@ -316,7 +317,7 @@ namespace
         juce::File root = state().cacheRootOverride;
         if (root == juce::File {})
         {
-            root = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+            root = y2k::profile::appDataRoot()
                        .getChildFile ("Y2Kmeter")
                        .getChildFile ("workshop_cache")
                        .getChildFile ("web");

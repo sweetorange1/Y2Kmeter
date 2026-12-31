@@ -68,9 +68,13 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.9.2 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 4.0.0 LANGUAGES C CXX)
 
 option(Y2K_INSTALL_PLUGINS "Copy plugins and runtime libraries to system plugin directories" ON)
+option(Y2K_PETJAM_INTEGRATED "Enable the VirtuPet playtest in the native workspace (private profile)" OFF)
+if (Y2K_PETJAM_INTEGRATED)
+  add_compile_definitions(Y2K_PETJAM_INTEGRATED=1)
+endif()
 option(Y2K_LIVE_VISUAL_PREVIEW "Open a separate standalone profile with the live visuals layout" OFF)
 if (Y2K_LIVE_VISUAL_PREVIEW)
     set_property(SOURCE source/standalone/Y2KStandaloneApp.cpp APPEND PROPERTY COMPILE_DEFINITIONS Y2K_LIVE_VISUAL_PREVIEW=1)
@@ -440,7 +444,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.9.2
+        VERSION 4.0.0
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -484,7 +488,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.9.2
+        VERSION 4.0.0
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -1056,6 +1060,16 @@ source/ui/modules/OscilloscopeModule.cpp
   source/steam/Y2KAchievements.cpp
 )
 
+if (Y2K_PETJAM_INTEGRATED)
+  list(APPEND Y2KM_PLUGIN_SOURCES
+    source/ui/modules/petjam/OrbitPinball.cpp
+    source/ui/modules/petjam/PetRoomMotion.cpp
+    source/ui/modules/petjam/PetRoomPlay.cpp
+    source/ui/modules/petjam/PetRoomProps.cpp
+    source/ui/modules/petjam/PetShop.cpp
+    source/ui/modules/petjam/GinjiArt.cpp
+    source/ui/modules/petjam/PetJamHost.cpp)
+endif()
 target_sources(Y2Kmeter PRIVATE ${Y2KM_PLUGIN_SOURCES})
 target_sources(Y2Kmeter_milkdrop PRIVATE ${Y2KM_PLUGIN_SOURCES})
 
@@ -1114,6 +1128,17 @@ set(Y2KM_COMMON_LINK_LIBS
   #   一个 Editor，两种形态都受益。
   juce::juce_opengl
 )
+
+if (Y2K_PETJAM_INTEGRATED)
+  juce_add_binary_data(Y2KOrbitArt
+    HEADER_NAME OrbitArt.h
+    NAMESPACE   Y2KOrbitArt
+    SOURCES
+      source/ui/modules/petjam/art/FlightDeck.png
+      source/ui/modules/petjam/art/FlightCabin.png
+  )
+  list(APPEND Y2KM_COMMON_LINK_LIBS Y2KOrbitArt)
+endif()
 
 target_link_libraries(Y2Kmeter PRIVATE ${Y2KM_COMMON_LINK_LIBS})
 target_link_libraries(Y2Kmeter_milkdrop PRIVATE ${Y2KM_COMMON_LINK_LIBS})
@@ -1796,6 +1821,15 @@ if (WIN32)
       "Standalone"
       SKIP_TEXTURES)
 
+    if (Y2K_PETJAM_INTEGRATED)
+      add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/assets/VirtuPet"
+          "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets/VirtuPet"
+        COMMENT "Y2Kmeter: stage original VirtuPet frames" VERBATIM)
+    endif()
+    # The integrated playtest starts with the listener's own music.
+    if (NOT Y2K_PETJAM_INTEGRATED)
     # Use the same project-provided demo in both Windows distributions.
     set(Y2KM_WINAMP_DEMO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo_steam/Millennium CRT Showroom.mp3")
     if (NOT EXISTS "${Y2KM_WINAMP_DEMO_FILE}")
@@ -1813,6 +1847,7 @@ if (WIN32)
       COMMENT "Y2Kmeter[Standalone]: sync Winamp demo audio into assets/winamp_demo"
       VERBATIM
     )
+    endif()
 
     # Windows console shim (`y2kmeter.com`) placed next to `Y2Kmeter.exe`:
     # lets shells & AI agents invoke `y2kmeter schema|validate|preview|render`
@@ -2073,6 +2108,29 @@ if (MSVC)
   target_compile_options(Y2Kmeter_polar_radar_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_polar_radar_test COMMAND Y2Kmeter_polar_radar_test)
+
+if (Y2K_PETJAM_INTEGRATED)
+  add_executable(Y2Kmeter_pet_rooms_test tests/pet_rooms_test.cpp)
+  target_compile_features(Y2Kmeter_pet_rooms_test PRIVATE cxx_std_17)
+  target_include_directories(Y2Kmeter_pet_rooms_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>)
+  target_link_libraries(Y2Kmeter_pet_rooms_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+  if (MSVC)
+    target_compile_options(Y2Kmeter_pet_rooms_test PRIVATE /utf-8)
+  endif()
+  add_test(NAME Y2Kmeter_pet_rooms_test COMMAND Y2Kmeter_pet_rooms_test)
+  set_tests_properties(Y2Kmeter_pet_rooms_test PROPERTIES
+    ENVIRONMENT "Y2K_JAM_QA=1"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+  if (WIN32)
+    add_executable(Y2Kmeter_windows_queue_test tests/windows_queue_test.cpp)
+    target_compile_features(Y2Kmeter_windows_queue_test PRIVATE cxx_std_17)
+    target_link_libraries(Y2Kmeter_windows_queue_test PRIVATE juce::juce_events)
+    add_test(NAME Y2Kmeter_windows_queue_test COMMAND Y2Kmeter_windows_queue_test)
+    set_tests_properties(Y2Kmeter_windows_queue_test PROPERTIES TIMEOUT 10)
+  endif()
+endif()
 
 add_executable(Y2Kmeter_module_palette_test tests/module_palette_test.cpp)
 target_compile_features(Y2Kmeter_module_palette_test PRIVATE cxx_std_17)

@@ -92,6 +92,8 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_graphics/native/juce_Direct2DImage_windows.cpp|Match the Windows plug-in peer"
   "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|D2D swap chain can block"
   "modules/juce_gui_basics/native/juce_VBlank_windows.cpp|VST3 only needs the output for WaitForVBlank"
+  # 0019 Windows 体验版为输入和重绘保留处理机会
+  "modules/juce_events/native/juce_Messaging_windows.cpp|takeWaitingUiMessage"
 )
 
 function(y2k_verify_juce_patches juce_dir)

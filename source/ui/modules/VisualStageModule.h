@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <array>
 #include <vector>
@@ -32,6 +36,10 @@
 class VisualStageModule : public GlDirectModuleBase,
                           public AnalyserHub::FrameListener
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+   #endif
+
 public:
     enum class Mode
     {

@@ -8,6 +8,7 @@
 //       启动/加载时**合并**进来，绝不清空用户已创建的主题。
 // ==========================================================
 #include "source/ui/palette/ThemeLibrary.h"
+#include "source/PetJamProfile.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/steam/Y2KAchievements.h"
 
@@ -18,7 +19,7 @@ namespace PinkXP
     //   macOS  ：~/Library/Application Support/Y2Kmeter.themeLibrary.xml
     juce::File ThemeLibrary::getDefaultLibraryFile()
     {
-        auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+        auto dir = y2k::profile::appDataRoot();
 
        #if JUCE_MAC
         dir = dir.getChildFile("Application Support");

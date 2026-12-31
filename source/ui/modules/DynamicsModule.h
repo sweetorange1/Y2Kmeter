@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct InstrumentProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <array>
 #include <cmath>
@@ -64,6 +68,10 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getContentBounds(); }
 
 private:
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::InstrumentProbe;
+    int petJamZone (juce::Point<float>, juce::Rectangle<float>&, float&) const;
+   #endif
     // ---- 柱状表 ----
     struct MeterBar
     {

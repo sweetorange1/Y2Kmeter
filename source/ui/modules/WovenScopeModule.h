@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct InstrumentProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <array>
 #include <cstdint>
@@ -210,6 +214,9 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getCanvasBounds (getContentBounds()); }
 
 private:
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::InstrumentProbe;
+   #endif
     struct HistoryColumn
     {
         float minVal    = 0.0f;

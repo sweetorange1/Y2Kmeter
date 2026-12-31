@@ -1317,6 +1317,34 @@ bool LiquidChromeModule::wantsIdleFrames() const noexcept
     return scene && scene->gesture.active();
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+bool LiquidChromeModule::closestPetDrop (juce::Point<float> feet, juce::Point<float>& point) const
+{
+    // Reuse the last frame's glint projection, including the pull gesture.
+    // Both renderers lay out the balls on the message thread.
+    const auto& s = *scene;
+    if (s.frameWidth <= 0 || s.frameHeight <= 0) return false;
+    const auto canvas = getContentBounds().reduced (PinkXP::shouldHideModuleBackplate() ? 0 : 2).toFloat();
+    const auto& shape = s.shape;
+    float nearest = -1.f;
+    const auto consider = [&] (int i)
+    {
+        const auto& ball = shape.balls[(size_t)i];
+        liquid_chrome::V2 p { ball.x, ball.y - .73f * ball.ry };
+        if (s.gesture.moving()) p = liquid_chrome::Flow (s.gesture).map (p, false);
+        const juce::Point<float> projected {
+            canvas.getX() + (shape.mx + p.x * shape.scale) * canvas.getWidth() / s.frameWidth,
+            canvas.getY() + (shape.my + p.y * shape.scale) * canvas.getHeight() / s.frameHeight };
+        if (! canvas.contains (projected)) return;
+        const auto distance = projected.getDistanceSquaredFrom (feet);
+        if (nearest < 0.f || distance < nearest) { nearest = distance; point = projected; }
+    };
+    for (int i = shape.firstDrop; i < shape.count; ++i) consider (i);
+    if (nearest < 0.f && shape.hero < shape.count) consider (shape.hero);
+    return nearest >= 0.f;
+}
+#endif
+
 void LiquidChromeModule::onToyInteractionEnabledChanged (bool enabled)
 {
     if (enabled || ! scene) return;

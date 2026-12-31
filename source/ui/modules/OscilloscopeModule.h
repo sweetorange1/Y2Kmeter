@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct InstrumentProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include "source/ui/modules/ScatterAutoGain.h"
 #include <memory>
@@ -105,6 +109,9 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getCanvasBounds (getContentBounds()); }
 
 private:
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::InstrumentProbe;
+   #endif
     // 一个 XY 散点（GL 与 CPU 回退路径共用同一份几何/配色）
     // layer：频段染色时 0/1/2 = 低/中/高（CPU 回退按它分组合并绘制）
     struct XYPoint { float x, y, alpha; juce::Colour col; int layer = 0; };

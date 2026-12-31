@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct InstrumentProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <array>
 #include <vector>
@@ -125,6 +129,9 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return getCanvasBounds (getContentBounds()); }
 
 private:
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::InstrumentProbe;
+   #endif
     // 每个像素列的聚合数据
     //   单声道模式：A 组 = (L+R)/2 混音（旧外观）。
     //   双声道模式：A 组 = 左声道，B 组 = 右声道（minV2/maxV2/db2/sib2）。

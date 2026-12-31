@@ -1,4 +1,5 @@
 #include "source/perf/PerformanceCounterSystem.h"
+#include "source/PetJamProfile.h"
 
 #include <algorithm>
 #include <chrono>
@@ -279,7 +280,7 @@ juce::File PerformanceCounterSystem::doExportSnapshot(bool resetAfterExport)
     const auto json = buildJson(now, windowSec);
     const auto csv  = buildCsv(now, windowSec);
 
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+    auto dir = y2k::profile::appDataRoot()
                     .getChildFile("Y2Kmeter")
                     .getChildFile("perf_counters");
     dir.createDirectory();

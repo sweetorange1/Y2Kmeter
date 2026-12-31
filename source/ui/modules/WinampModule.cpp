@@ -1,5 +1,8 @@
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/WinampExclusive.h"
+#if defined(Y2K_PETJAM_INTEGRATED)
+ #include "source/PetJamProfile.h"
+#endif
 
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KAchievements.h"
@@ -24,6 +27,12 @@
 
 namespace
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    constexpr bool requireExplicitPlayback = true;
+   #else
+    constexpr bool requireExplicitPlayback = false;
+   #endif
+
     void drawDefaultActionRing (juce::Graphics& g, juce::Rectangle<int> bounds)
     {
         if (bounds.isEmpty())
@@ -845,7 +854,12 @@ juce::File WinampModule::getStickyProfileFile()
     if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", {}) == "1")
         return {};
 
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    auto dir = y2k::profile::appDataRoot();
+    if (dir == juce::File()) return {};
+   #else
     auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+   #endif
    #if JUCE_WINDOWS
     // An unavailable roaming folder must never turn this into a drive-root path.
     if (dir == juce::File())
@@ -902,7 +916,7 @@ bool WinampModule::isAutoPlayOnLoadEffective() noexcept
     const juce::SpinLock::ScopedLockType sl (cfg.lock);
     if (cfg.autoPlayOverride >= 0)
         return cfg.autoPlayOverride != 0;
-    return juce::JUCEApplicationBase::isStandaloneApp();
+    return ! requireExplicitPlayback && juce::JUCEApplicationBase::isStandaloneApp();
 }
 
 void WinampModule::setExternalAudioActiveProbe (std::function<bool()> probe)
@@ -1056,6 +1070,10 @@ bool WinampModule::removePlaylistTrackAt (int idx)
 void WinampModule::syncFollowSystemWithPlaylistEntry (bool allowAutoOpenCover, bool showStatusMarquee)
 {
     const bool hasSys = hasSystemFollowPlaylistEntry();
+    // In the private preview the [SYS] row is optional. Its presence must not
+    // redirect Play/Pause to another application when a local song is queued.
+    if (requireExplicitPlayback && hasSys && ! followSystemPlaying_ && ! allowAutoOpenCover)
+        return;
     setFollowSystemPlayingInternal (hasSys, allowAutoOpenCover, showStatusMarquee);
 }
 
@@ -1453,7 +1471,7 @@ WinampModule::WinampModule()
             syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
 
             // Directive 3: If external audio is already playing on first add, skip demo auto-play and follow system!
-            if (isExternalAudioCurrentlyPlaying() && hasSystemFollowPlaylistEntry())
+            if (! requireExplicitPlayback && isExternalAudioCurrentlyPlaying() && hasSystemFollowPlaylistEntry())
             {
                 skipInitialAutoPlayForExternalAudio_ = true;
                 const int sysIdx = findSystemFollowPlaylistIndex();
@@ -3085,7 +3103,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
             extAudioActive = isExternalAudioCurrentlyPlaying();
         }
     }
-    if (extAudioActive && hasSystemFollowPlaylistEntry())
+    if (! requireExplicitPlayback && extAudioActive && hasSystemFollowPlaylistEntry())
     {
         skipInitialAutoPlayForExternalAudio_ = true;
         const int sysIdx = findSystemFollowPlaylistIndex();
@@ -3349,7 +3367,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         coverArtMode_ = ((int) state.getProperty ("coverArtMode") == 1)
                             ? y2k::winamp::CoverArtMode::spinningVinyl
                             : y2k::winamp::CoverArtMode::pixelCover;
-    if (state.hasProperty ("followSystem"))
+    if (! requireExplicitPlayback && state.hasProperty ("followSystem"))
         setFollowSystemPlaying ((bool) state.getProperty ("followSystem"));
     const bool hasSysRemovedFlag = state.hasProperty ("userRemovedSystemFollowEntry");
     if (hasSysRemovedFlag)
@@ -3463,7 +3481,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
                            || (bool) state.getProperty ("userRemovedSteamDemo", false);
         if (steam || hasPreference)
             userRemovedSteamDemo_ = optedOut; // Older layouts cannot undo removal.
-        bool legacyRadioOnly = steam && ! optedOut && ! hasPreference;
+        bool legacyRadioOnly = ! requireExplicitPlayback && steam && ! optedOut && ! hasPreference;
         int radioIndex = -1;
         // Batch restore playlist cleanly in ONE pass (avoids O(N) UI-thread file reader probes + O(N^2) shuffle rebuilds!)
         selectedTrackIdx_ = -1;
@@ -6430,7 +6448,7 @@ int WinampModule::importDroppedAudioFiles (const juce::StringArray& files, bool 
         return 0;
 
     y2k::winamp::WinampAudioEngine::AddFilesResult res;
-    if (isFreshFirstLoad)
+    if (isFreshFirstLoad && ! requireExplicitPlayback)
     {
         engine_.populateDefaultStarterPlaylist (audioItems, &res);
         engine_.setEqEnabled (true);
@@ -6458,7 +6476,8 @@ int WinampModule::importDroppedAudioFiles (const juce::StringArray& files, bool 
             selectedTrackIdx_ = playIdx;
             ensurePlaylistSelectionVisible (currentPlaylistVisibleRows());
             setMarqueeStatus ("ADDED " + juce::String (res.addedCount) + " TRACK(S)", 2.0);
-            engine_.selectAndPlay (playIdx);
+            if (! requireExplicitPlayback)
+                engine_.selectAndPlay (playIdx);
             notifyUserStateChanged();
         }
     }
@@ -6507,7 +6526,8 @@ void WinampModule::filesDropped (const juce::StringArray& files, int x, int y)
                                         ? res.firstAddedIndex
                                         : 0;
                 selectedTrackIdx_ = playIdx;
-                engine_.selectAndPlay (playIdx);
+                if (! requireExplicitPlayback)
+                    engine_.selectAndPlay (playIdx);
             }
             notifyUserStateChanged();
         }
@@ -7581,7 +7601,8 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
                                     {
                                         self->engine_.replacePlaylist (entries);
                                         self->observeSteamDemoQueue (true);
-                                        self->engine_.selectAndPlay (0);
+                                        if (! requireExplicitPlayback)
+                                            self->engine_.selectAndPlay (0);
                                         self->setMarqueeStatus ("PLAYLIST: " + pl.name.toUpperCase(), 2.2);
                                         self->notifyUserStateChanged();
                                     }
@@ -7624,7 +7645,8 @@ void WinampModule::launchAddAudioFilesDialog (juce::Rectangle<int> anchorScreenR
                                                                    ? res.firstAddedIndex
                                                                    : 0;
                                            self->selectedTrackIdx_ = playIdx;
-                                           self->engine_.selectAndPlay (playIdx);
+                                           if (! requireExplicitPlayback)
+                                               self->engine_.selectAndPlay (playIdx);
                                        }
                                        self->notifyUserStateChanged();
                                    }
@@ -7667,7 +7689,8 @@ void WinampModule::launchAddFolderDialog (juce::Rectangle<int> anchorScreenRect)
                                                                    ? res.firstAddedIndex
                                                                    : 0;
                                            self->selectedTrackIdx_ = playIdx;
-                                           self->engine_.selectAndPlay (playIdx);
+                                           if (! requireExplicitPlayback)
+                                               self->engine_.selectAndPlay (playIdx);
                                        }
                                        self->notifyUserStateChanged();
                                    }
@@ -7700,7 +7723,7 @@ void WinampModule::launchLoadPlaylistDialog()
                                    if (self->engine_.loadPlaylistFile (f))
                                    {
                                        self->setMarqueeStatus ("PLAYLIST LOADED", 2.0);
-                                       if (self->engine_.getTrackCount() > 0)
+                                       if (! requireExplicitPlayback && self->engine_.getTrackCount() > 0)
                                            self->engine_.selectAndPlay (0);
                                        self->notifyUserStateChanged();
                                    }
@@ -8089,7 +8112,12 @@ bool WinampModule::followFromTitle()
     if (! hasSystemFollowPlaylistEntry()) addSystemFollowEntryToPlaylist();
     if (! hasSystemFollowPlaylistEntry()) return false;
     if (engine_.getPlayState() == y2k::winamp::PlayState::paused)
-        syncFollowSystemWithPlaylistEntry (false, false);
+    {
+        if (requireExplicitPlayback)
+            setFollowSystemPlayingInternal (true, false, false);
+        else
+            syncFollowSystemWithPlaylistEntry (false, false);
+    }
     else
         activatePlaylistTrack (findSystemFollowPlaylistIndex());
     explicitTitleFollow_ = isActivelyFollowingSystemMedia();

@@ -9,6 +9,9 @@
 #include <cstring>
 
 #if defined(_WIN32) && ! defined(Y2K_STICKICONS_NO_WIN32)
+ #if defined(Y2K_PETJAM_INTEGRATED)
+  #include "source/PetJamProfile.h"
+ #endif
  #ifndef NOMINMAX
   #define NOMINMAX 1
  #endif
@@ -1651,6 +1654,10 @@ struct WinStickAppBarController::Impl
 
 std::wstring WinStickAppBarController::defaultLocalJournalFilePath()
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    return y2k::profile::appDataRoot().getChildFile ("Y2Kmeter").getChildFile ("Y2Kmeter.stick_icons.json")
+                                      .getFullPathName().toWideCharPointer();
+   #else
     PWSTR roamingPath = nullptr;
     if (SUCCEEDED (::SHGetKnownFolderPath (FOLDERID_RoamingAppData, 0, nullptr, &roamingPath))
         && roamingPath != nullptr)
@@ -1667,6 +1674,7 @@ std::wstring WinStickAppBarController::defaultLocalJournalFilePath()
         }
     }
     return {};
+   #endif
 }
 
 WinStickAppBarController::WinStickAppBarController (std::wstring journalFilePath,

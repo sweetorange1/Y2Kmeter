@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <functional>
 
@@ -13,6 +17,10 @@
 class RecorderModule : public ModulePanel,
                        private juce::Timer
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+   #endif
+
 public:
     explicit RecorderModule (AnalyserHub& hub);
     ~RecorderModule() override;

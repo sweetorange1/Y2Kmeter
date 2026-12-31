@@ -1,4 +1,5 @@
 #include "source/i18n/Localisation.h"
+#include "source/PetJamProfile.h"
 #include "source/ui/UiPrefs.h"
 #include "Y2KI18nData.h"
 
@@ -703,7 +704,7 @@ namespace y2k::i18n
 
     juce::File getUserLanguageDirectory()
     {
-        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+        auto dir = y2k::profile::appDataRoot();
        #if JUCE_MAC
         dir = dir.getChildFile ("Application Support");
        #endif

@@ -1342,10 +1342,13 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
                 }
                 else
                 {
-                    const float sx = std::round ((float) content.getX() * scale) / scale;
-                    const float sy = std::round ((float) content.getY() * scale) / scale;
+                    // Snap only after the parent translation is included. At
+                    // 150% an odd panel Y and the 25px header both contribute
+                    // half a device pixel. Rounding them independently leaves
+                    // a row of the opaque meter unpainted below the title.
                     g.drawImageTransformed (staticDialPlate_,
-                                            juce::AffineTransform::scale (1.0f / scale).translated (sx, sy),
+                                            juce::AffineTransform::scale (1.0f / scale)
+                                                .translated (content.getPosition().toFloat()),
                                             false);
                 }
             }

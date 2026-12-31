@@ -1,5 +1,9 @@
 #include "source/ui/LiquidGlass.h"
 #include "PluginEditor.h"
+#include "source/PetJamProfile.h"
+#if defined(Y2K_PETJAM_INTEGRATED)
+#include "source/ui/modules/petjam/PetJamHost.h"
+#endif
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
@@ -3997,9 +4001,52 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setExportBusyLocked (bo
     requestGlFrame();
 }
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setRoomResident (bool inRoom)
+{
+    if (roomResident_ == inRoom || ! editor_ || editor_->editorBeingDestructed) return;
+    auto* pet = dynamic_cast<VirtuPetModule*> (getHostedModule());
+    if (! pet) return;
+    roomResident_ = inRoom;
+    // Preserve the workspace's module, layout and simulation. Only a free pet
+    // needs an OS window. While parked the bounds are the virtual stage.
+    if (inRoom)
+    {
+        // A pet restored in storage has never needed a peer. Create its first
+        // one only if it is later taken out onto the desktop.
+        const bool peerlessTest = juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", "").trim() == "1"
+                                  && ! editor_->isOnDesktop();
+        peerBeforeRoom_ = isOnDesktop() || ((pet->isPetStored() || pet->isPetRoomResident()) && ! peerlessTest);
+        setVisible (false);
+        if (isOnDesktop()) removeFromDesktop();
+        clickThroughApplied_ = transparentDwmApplied_ = false;
+    }
+    else if (peerBeforeRoom_)
+    {
+        const auto stage = getBounds();
+        addToDesktop();
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
+        setBounds (stage);
+        setAlwaysOnTop (floatingAlwaysOnTop_);
+        syncBackdropTransparency (false);
+        setVisible (! pet->isHiddenInTray() && ! pet->isMinimised()
+                    && ! editor_->virtuPetHiddenByFullscreen_);
+        peerBeforeRoom_ = false;
+    }
+    editor_->notifyFloatingWindowsChanged();
+}
+#endif
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::handleAsyncUpdate()
 {
     if (editor_ == nullptr) return;
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (roomResident_) return;
+   #endif
     auto* mod = moduleSafe_.getComponent();
     if (mod == nullptr) return;
 
@@ -4035,7 +4082,11 @@ int Y2KmeterAudioProcessorEditor::FloatingModuleWindow::getDesktopWindowStyleFla
     // 拦截四边拖拽却被 DefWindowProc 忽略；改为全透明 8 向 BorderlessEdgeResizer 接管。
     auto flags = juce::DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowIsResizable;
     if (module_.getModuleType() == ModuleType::virtuPet)
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        flags &= ~(juce::ComponentPeer::windowAppearsOnTaskbar | juce::ComponentPeer::windowHasMinimiseButton);
+       #else
         flags |= juce::ComponentPeer::windowAppearsOnTaskbar | juce::ComponentPeer::windowHasMinimiseButton;
+       #endif
     return flags;
 }
 #endif
@@ -5320,8 +5371,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.9.2 debug"
-                                                                               : "v3.9.2"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v4.0.0 debug"
+                                                                               : "v4.0.0"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -5366,7 +5417,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.9.2";
+        const juce::String versionBase = "v4.0.0";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -6078,6 +6129,12 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         {
             juce::Component::SafePointer<FloatingModuleWindow> safeWin (window);
             VirtuPetModule::DesktopStageCallbacks stageCb;
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            stageCb.onRoomHostedChanged = [safeWin] (bool inRoom)
+            {
+                if (auto* w = safeWin.getComponent()) w->setRoomResident (inRoom);
+            };
+           #endif
             stageCb.getMonitorWorkArea = [safeWin]() -> juce::Rectangle<int>
             {
                 const auto& displays = juce::Desktop::getInstance().getDisplays();
@@ -6287,12 +6344,20 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             petPanel->setDesktopStageCallbacks (std::move (stageCb));
         }
 
-        const bool headlessTestNoDesktop =
+        bool startWithoutDesktop =
             (panel->getModuleType() == ModuleType::virtuPet)
             && (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", "").trim() == "1")
             && ! isOnDesktop();
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (auto* p = dynamic_cast<VirtuPetModule*> (panel); p && (p->isPetStored() || p->eggPlacement.panel))
+        {
+            startWithoutDesktop = true;
+            if (p->eggPlacement.panel) p->setPetRoomSurface (p->eggPlacement.panel.getComponent());
+            p->syncPetStage();
+        }
+       #endif
 
-        if (! headlessTestNoDesktop)
+        if (! startWithoutDesktop)
         {
             window->addToDesktop();               // 创建 native peer → 触发 resized() → 模块填满窗口
 
@@ -6393,7 +6458,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (panel->getModuleType() == ModuleType::virtuPet)
             virtuPetHiddenInTray_ = virtuPetHiddenByFullscreen_ = false;
 
-        if (! headlessTestNoDesktop)
+        if (! startWithoutDesktop)
         {
             if (willUseFloatingGl)
             {
@@ -7498,6 +7563,27 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 悬停提示窗口：以 Editor 为宿主（随 GL 合成绘制；插件宿主内不开原生窗口）
     tooltipWindow = std::make_unique<Y2KTooltipWindow> (this);
 
+   #if defined(Y2K_PETJAM_INTEGRATED) && ! defined(Y2KMETER_MILKDROP_ONLY)
+    if (! isPluginHost && juce::JUCEApplicationBase::isStandaloneApp())
+    {
+        petJam_ = std::make_unique<y2k::petjam::PetJamHost> (*workspace, [this]
+        {
+            std::vector<ModulePanel*> panels;
+            for (const auto& w : floatingWindows_)
+                if (w && w->getHostedModule())
+                    panels.push_back (w->getHostedModule());
+            for (int i = 0; i < workspace->getNumModules(); ++i)
+                panels.push_back (workspace->getModule (i));
+            return panels;
+        }, [this] (ModuleType t) { return createModule (t); });
+        workspace->onOpenPetStorage = [this] (juce::Component& anchor)
+        {
+            if (petJam_) petJam_->showStorage (anchor);
+        };
+        workspace->relayoutToolbarOnly();
+    }
+   #endif
+
     // ==================================================================
     // v3.7：5 秒首启场景 4 选 1 向导 + 四赛道引导覆盖层 —— 按需创建/销毁
     //   · 独立版由 Y2KStandaloneApp 在窗口可见与启动恢复落地后调用
@@ -7531,6 +7617,10 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     //   嵌入子窗口时塞给我们的 ~175×85 极小中间态）都不应被 resized() 回写到
     //   Processor.savedEditorSize，否则下次打开窗口会恢复成异常小尺寸。
     editorBeingDestructed.store (true, std::memory_order_release);
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (workspace) workspace->onOpenPetStorage = {};
+    petJam_.reset();
+   #endif
    #if JUCE_WINDOWS
     // 兜底：若退出前尚未释放 Stick AppBar，在 Editor 析构最前端用缓存 HWND 释放系统工作区并还原桌面图标。
     releaseStickAppBarForApplicationExit (false);
@@ -10262,6 +10352,10 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             return wireGlRequester (std::make_unique<StereoMapModule>(processor.getAnalyserHub()));
 
         case ModuleType::virtuPet:
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            if (! isPluginHost && workspace && ! workspace->isBuildingHoverPreview())
+                return y2k::petjam::PetJamHost::createPet();
+           #endif
             return std::make_unique<VirtuPetModule>();
 
         case ModuleType::milkdrop:
@@ -11594,7 +11688,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.9.2";
+        const juce::String versionBase = "v4.0.0";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -13701,6 +13795,9 @@ int Y2KmeterAudioProcessorEditor::getVisibleFloatingWindowCount() const noexcept
     {
         if (wnd == nullptr)
             continue;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (wnd->isRoomResident()) continue;
+       #endif
         if (const auto* hosted = wnd->getHostedModule();
             hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet && virtuPetHiddenInTray_)
             continue;
@@ -13831,7 +13928,16 @@ bool Y2KmeterAudioProcessorEditor::hasActiveVirtuPet() const noexcept
 
 bool Y2KmeterAudioProcessorEditor::isVirtuPetVisibleOnDesktop() const noexcept
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (virtuPetHiddenInTray_ || virtuPetHiddenByFullscreen_) return false;
+    for (const auto& wnd : floatingWindows_)
+        if (wnd && ! wnd->isRoomResident())
+            if (auto* pet = dynamic_cast<VirtuPetModule*> (wnd->getHostedModule()))
+                if (! pet->isMinimised()) return true;
+    return false;
+   #else
     return hasActiveVirtuPet() && ! virtuPetHiddenInTray_ && ! isVirtuPetMinimised();
+   #endif
 }
 
 bool Y2KmeterAudioProcessorEditor::isVirtuPetMinimised() const noexcept
@@ -13852,6 +13958,9 @@ void Y2KmeterAudioProcessorEditor::minimiseVirtuPet()
         if (pet == nullptr)
             continue;
 
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (window->isRoomResident()) continue;
+       #endif
         // Keep the native peer and its last normal bounds. The window or
         // its hosted module can go away while the short gesture is playing.
         juce::Component::SafePointer<FloatingModuleWindow> safeWindow (window.get());
@@ -13909,6 +14018,9 @@ void* Y2KmeterAudioProcessorEditor::getVirtuPetWindowHandle() const noexcept
     {
         if (wnd == nullptr)
             continue;
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        if (wnd->isRoomResident()) continue;
+       #endif
         if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
             return wnd->getWindowHandle();
     }
@@ -13973,6 +14085,9 @@ void Y2KmeterAudioProcessorEditor::applyVirtuPetVisibilityState()
         else
         {
             pet->setSimulationPaused (false);
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            if (wnd->isRoomResident()) continue;
+           #endif
             if (! headlessTestNoDesktop && ! pet->isMinimised())
             {
                 if (! wnd->isVisible())
@@ -14085,6 +14200,9 @@ void Y2KmeterAudioProcessorEditor::recallVirtuPetToTaskbar()
             continue;
         if (auto* pet = dynamic_cast<VirtuPetModule*> (wnd->getHostedModule()))
         {
+           #if defined(Y2K_PETJAM_INTEGRATED)
+            if (pet->onPetRoomRecall) pet->onPetRoomRecall();
+           #endif
             pet->setTaskbarClickThroughEnabled (false);
             pet->snapToTaskbarNow();
             if (wnd->isVisible())
@@ -18077,8 +18195,7 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
   //   macOS: ~/Library/Application Support/Y2Kmeter/），Standalone 和 VST3/AU 共享同一份。
   //   AppData 路径在所有搜索策略中拥有最高优先级；必须"有效"（有 .milk / 子文件）才采纳，
   //   否则继续 fallback 到旧路径 / bundle，避免空目录屏蔽资源。
-  auto appDataRoot = juce::File::getSpecialLocation (
-      juce::File::userApplicationDataDirectory);
+  auto appDataRoot = y2k::profile::appDataRoot();
  #if JUCE_MAC
   const juce::File legacyAppDataDir = appDataRoot
       .getChildFile ("Y2Kmeter")
@@ -18251,7 +18368,7 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
 // seed，也不会因版本更新覆盖内置预设而被清空。
 static juce::File FindMilkdropLikeDir()
 {
-  auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+  auto base = y2k::profile::appDataRoot();
  #if JUCE_MAC
   const juce::File legacyDir = base.getChildFile ("Y2Kmeter").getChildFile ("milkdrop_presets_like");
   const juce::File newDir    = base.getChildFile ("Application Support")

@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct InstrumentProbe; }
+#endif
+
 #include <JuceHeader.h>
 #include <vector>
 #include "source/ui/GlDirectModule.h"
@@ -113,6 +117,9 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return canvasBounds(); }
 
 private:
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::InstrumentProbe;
+   #endif
     friend struct StereoMapRenderTest;
     void setPlotOrientation (int direction, bool reverse);
     void computeStereoMap (float dtSec);

@@ -1,4 +1,5 @@
 #include "source/analysis/AudioRecorder.h"
+#include "source/PetJamProfile.h"
 #include "source/analysis/RecorderMonitor.h"
 #include "source/steam/Y2KAchievements.h"
 
@@ -23,7 +24,7 @@ constexpr double kFallbackSampleRate = 44100.0;
 
 juce::File getRecorderPrefsFile()
 {
-    auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    auto appData = y2k::profile::appDataRoot();
    #if JUCE_MAC
     const auto macDir = appData.getChildFile ("Application Support").getChildFile ("Y2Kmeter");
     if (macDir.isDirectory() || ! appData.getChildFile ("Y2Kmeter").isDirectory())

@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(Y2K_PETJAM_INTEGRATED)
+namespace y2k::petjam { struct DeviceProbe; }
+#endif
+
 // ==========================================================
 // source/ui/modules/TrackCardModule.h
 //   P05 录屏美学「歌曲信息铭牌 / Track Card」（同时支持 Standalone 与 VST3/AU）。
@@ -26,12 +30,17 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class TrackCardModule : public ModulePanel,
                         public juce::FileDragAndDropTarget,
                         private AnalyserHub::FrameListener,
                         private juce::Timer
 {
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    friend struct y2k::petjam::DeviceProbe;
+   #endif
+
 public:
     enum class Style : int
     {
@@ -233,6 +242,22 @@ private:
 
     float fontScaleFactor() const noexcept;
     juce::Font makeScaledCardFont (float basePt, int maxHeightPx, int styleFlags) const;
+    void drawCardLabel (juce::Graphics&, const juce::String&, juce::Rectangle<int>,
+                        juce::Justification, const juce::Font&, juce::Colour,
+                        bool useEllipses = true, bool title = false, juce::Colour halo = {});
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    // Cached per printed line, shared by every resident in this card.
+    struct RoomLabel
+    {
+        juce::Rectangle<int> row;
+        std::optional<juce::Font> font;
+        juce::String text;
+        mutable float measured = -1.f;
+        bool centred = false;
+        juce::Rectangle<float> ink() const;
+    };
+    RoomLabel titleLabel_, creditLabel_;
+   #endif
 
     void paintStudioPlate      (juce::Graphics& g,
                                 juce::Rectangle<int> area,

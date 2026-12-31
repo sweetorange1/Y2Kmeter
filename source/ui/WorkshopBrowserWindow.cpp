@@ -5,6 +5,7 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/DevicePanel.h"
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/PetJamProfile.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/preset/DeskShortCode.h"
 #include "source/preset/Y2KWorkshopWeb.h"
@@ -129,7 +130,7 @@ namespace
 
     juce::File getWorkshopCacheRoot()
     {
-        auto root = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+        auto root = y2k::profile::appDataRoot()
                         .getChildFile ("Y2Kmeter")
                         .getChildFile ("workshop_cache");
         root.createDirectory();

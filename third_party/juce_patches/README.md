@@ -29,6 +29,7 @@
 | 0016 | `juce_Windowing_windows.cpp`、`juce_Displays.h`、`juce_Component.cpp`、`juce_ComponentDragger.cpp`、`juce_PopupMenu.h/.cpp`、`juce_TooltipWindow.cpp` | 按客户区 DPI 处理跨屏鼠标与拖窗。独立菜单从控件的物理位置选屏并恢复首次 DPI 变化前的预期大小。 | v3.8.0（多屏交互） |
 | 0017 | `juce_PopupMenu.cpp` | 内嵌透明菜单使用皮肤自身的轮廓，避免 JUCE 额外绘制矩形黑框。不透明菜单保持原样。 | v3.8.0（液态玻璃） |
 | 0018 | events / gui_basics / opengl / graphics / VST3 | 将插件实例的外观上下文传给控件、异步消息和绘制回调。Windows 插件保持宿主接受的物理尺寸，使用 GDI 窗口和软件位图，避免额外 Direct2D 设备释放卡住。 | v3.9.0 |
+| 0019 | events / Windows | 精灵房间独立体验版在连续异步回调之间优先取出有限的真实输入、重绘和定时器消息，保留 JUCE 的模态与焦点分发。 | v4.0.0 R13 |
 
 ## 升级 JUCE 时
 

@@ -1558,6 +1558,15 @@ ModuleWorkspace::ModuleWorkspace()
     pluginViewBtn_.setButtonText ("View");
     pluginViewBtn_.setComponentID ("footer-view");
     pluginViewBtn_.onClick = [this] { showFooterActions (pluginViewBtn_, false, false, true); };
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    petStorageBtn_.setComponentID ("footer-pets");
+    petStorageBtn_.onClick = [this]
+    {
+        if (onOpenPetStorage && ! isPluginHostMode()) onOpenPetStorage (petStorageBtn_);
+    };
+    petStorageBtn_.setWantsKeyboardFocus (true);
+    addChildComponent (petStorageBtn_);
+   #endif
     for (auto* button : { &toolbarOverflowBtn, &shareCardBtn, &workshopBtn_, &pluginViewBtn_ })
     {
         addChildComponent (*button);
@@ -1837,6 +1846,9 @@ ModuleWorkspace::ModuleWorkspace()
                 &self->themeBar, &self->audioSourceLabel, &self->audioSourceBox,
                 &self->fpsLabel, &self->fpsBtn, &self->langBox,
                 &self->shareCardBtn, &self->workshopBtn_, &self->pluginViewBtn_,
+               #if defined(Y2K_PETJAM_INTEGRATED)
+                &self->petStorageBtn_,
+               #endif
                 &self->layoutPresetBox,
                 &self->wallpaperBtn,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
@@ -1991,6 +2003,9 @@ ModuleWorkspace::ModuleWorkspace()
              static_cast<juce::Component*> (&langBox),
              static_cast<juce::Component*> (&workshopBtn_),
              static_cast<juce::Component*> (&pluginViewBtn_),
+            #if defined(Y2K_PETJAM_INTEGRATED)
+             static_cast<juce::Component*> (&petStorageBtn_),
+            #endif
              static_cast<juce::Component*> (&layoutPresetBox),
              static_cast<juce::Component*> (&wallpaperBtn),
              static_cast<juce::Component*> (&stickBtn),
@@ -4105,7 +4120,11 @@ void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anch
                .withDeletionCheck (*this), *this);
     juce::Component::SafePointer<ModuleWorkspace> safeWs (this);
 
-    m.showMenuAsync(options, [safeWs, enabledOnlyTypes, onMenuClosed](int result)
+    // Keep the actual clicked panel, even if the preview is snapped to
+    // another panel or the workspace moves while the popup is open.
+    juce::Component::SafePointer<ModulePanel> origin (sourcePanel);
+    const auto localPoint = origin ? origin->getLocalPoint (nullptr, anchorScreenPos) : juce::Point<int>();
+    m.showMenuAsync(options, [safeWs, enabledOnlyTypes, onMenuClosed, origin, localPoint](int result)
     {
         auto* self = safeWs.getComponent();
         if (self == nullptr)
@@ -4161,7 +4180,7 @@ void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anch
             return;
         }
         const auto preview = self->hoverPreviewType == type ? self->hoverPreviewBounds_ : juce::Rectangle<int>();
-        self->commitCanvasAdd (type, preview, onMenuClosed);
+        self->commitCanvasAdd (type, preview, onMenuClosed, origin.getComponent(), localPoint);
     });
 }
 
@@ -4210,7 +4229,8 @@ void ModuleWorkspace::layoutAddPreview (ModuleType t)
 }
 
 void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected,
-                                       const std::function<void()>& onCancel)
+                                       const std::function<void()>& onCancel,
+                                       ModulePanel* source, juce::Point<int> localPoint)
 {
     if (! canAddType (t)) { if (onCancel) onCancel(); return; }
     // The guarded snapshot factory gives us exact defaults and minima even
@@ -4228,6 +4248,13 @@ void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expect
     // Commit the preview without any second placement search or confirmation.
     auto panel = factory (t);
     if (! panel) { if (onCancel) onCancel(); return; }
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (source && source->getModuleType() != ModuleType::virtuPet)
+        if (auto* pet = dynamic_cast<VirtuPetModule*> (panel.get()); pet && pet->isInEggPhase())
+            pet->eggPlacement = { source, localPoint };
+   #else
+    juce::ignoreUnused (source, localPoint);
+   #endif
     panel->setBounds (box);
     insertModule (std::move (panel), false, true);
 }
@@ -4967,6 +4994,9 @@ void ModuleWorkspace::raiseToolbarOverlay()
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBox,
         &workshopBtn_, &pluginViewBtn_, &layoutPresetBox, &wallpaperBtn,
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        &petStorageBtn_,
+       #endif
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &shareCardBtn, &gainBtn, &hideBtn
     };
@@ -5694,17 +5724,22 @@ namespace
         const bool style = button.getComponentID() == "footer-style";
         const bool more = button.getComponentID() == "footer-more";
         const bool view = button.getComponentID() == "footer-view";
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        const bool pets = button.getComponentID() == "footer-pets";
+       #else
+        constexpr bool pets = false;
+       #endif
         const bool pixel = PinkXP::usesPixelBevel (PinkXP::getCurrentSkin());
         using Icon = PinkXP::Millennium::Glyph;
         const auto detail = PinkXP::Craft::readableAccentOn (PinkXP::sel, fill, 3.8f)
                                 .withMultipliedAlpha (button.isEnabled() ? 1.f : .46f);
         const int u = PinkXP::ui (2);
-        const bool iconOnly = more || (view && caption == "...") || (style && bounds.getWidth() < PinkXP::ui (64))
+        const bool iconOnly = more || (view && caption == "...") || ((style || pets) && bounds.getWidth() < PinkXP::ui (64))
                            || (preset && (bounds.getWidth() < PinkXP::ui (60) || area.getWidth() < textW * 3/4 + 6*u));
-        const bool arrow = (preset || share || style) && !iconOnly && area.getWidth() >= PinkXP::ui (46);
+        const bool arrow = (preset || share || style || pets) && !iconOnly && area.getWidth() >= PinkXP::ui (46);
         const int arrowW = arrow ? 6 * u : 0;
         const int iconW = iconOnly ? bounds.getWidth()
-                          : (preset || share || shop || style || view) && area.getWidth() >= arrowW + 9*u + textW * 3/4 ? 9*u : 0;
+                          : (preset || share || shop || style || view || pets) && area.getWidth() >= arrowW + 9*u + textW * 3/4 ? 9*u : 0;
         if (iconOnly) area = bounds;
         area = area.withSizeKeepingCentre (juce::jmin (area.getWidth(), textW + iconW + arrowW + 2), area.getHeight());
         if (down) area.translate (1, 1);
@@ -5716,7 +5751,7 @@ namespace
             else for (int i = 0; i < 3; ++i)
                 g.fillRect (p.x - u*i, p.y + (i-1)*u, u*(2*i+1), u);
         }
-        if (iconW && (! pixel || more || view))
+        if (iconW && ! pets && (! pixel || more || view))
         {
             const auto command = preset ? Icon::folder : share ? Icon::share : shop ? Icon::workshop
                                : more ? Icon::more : view ? Icon::view : Icon::appearance;
@@ -5730,7 +5765,8 @@ namespace
             static constexpr int market[] = { 62, 42, 85, 127, 34, 42, 42 };
             static constexpr int send[]   = { 8, 12, 126, 77, 8, 64, 126 };
             static constexpr int tiles[]  = { 119, 119, 119, 0, 119, 119, 119 };
-            const auto* glyph = preset ? folder : share ? send : style ? tiles : market;
+            static constexpr int petFace[] = { 65, 127, 65, 85, 73, 34, 28 };
+            const auto* glyph = preset ? folder : share ? send : style ? tiles : pets ? petFace : market;
             const auto p = area.removeFromLeft (iconW).getCentre().translated (iconOnly ? -7*u/2 : -9*u/2, -7*u/2);
             if (std::abs (PinkXP::sel.getPerceivedBrightness() - fill.getPerceivedBrightness()) > .35f)
                 g.setColour (detail);
@@ -5769,6 +5805,7 @@ void ModuleWorkspace::layoutFooter()
     const int w = tb.getWidth();
     const int h = juce::jmin (tb.getHeight(), PinkXP::ui (tb.getHeight() >= PinkXP::ui (32) ? 24 : 22));
     const int gap = juce::jmin (PinkXP::ui (5), w / 24);
+    const bool zh = y2k::i18n::getCurrentLanguageCode().startsWith ("zh");
     auto& m = toolbarMetricsCache_;
     if (! m.valid || m.btnH != h || m.appearanceGen != PinkXP::getAppearanceGeneration()
         || m.fontGen != PinkXP::getFontGeneration() || m.langGen != y2k::i18n::getGeneration())
@@ -5791,21 +5828,34 @@ void ModuleWorkspace::layoutFooter()
         m.viewW = widthFor ("View", 60, 4);
         toolbarOverflowBtn.setTooltip (y2k::tr ("Workshop and share"));
         toolbarOverflowBtn.setTitle (y2k::tr ("Workshop and share"));
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        const auto petsLabel = zh ? juce::String::fromUTF8 ("精灵仓") : juce::String ("Pets");
+        petStorageBtn_.setButtonText (petsLabel);
+        petStorageBtn_.setTitle (petsLabel);
+        petStorageBtn_.setTooltip (petsLabel);
+       #endif
     }
 
-    const bool zh = y2k::i18n::getCurrentLanguageCode().startsWith ("zh");
     const int audioW = PinkXP::ui (plugin ? 142 : (zh ? 264 : 284));
     const int extraW = (hasWorkshop ? m.shopW + gap : 0) + (hasShare ? m.shareW + gap : 0)
                      + (plugin ? m.viewW + gap : 0);
     const int themeBarH = juce::jmax (1, tb.getHeight() - PinkXP::ui (4));
     const int idealPalette = themeBar.getPreferredWidth (themeBarH);
     const int minPalette = PinkXP::ui (220);
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    // Keep a dedicated way back even if every pet is stored or the layout is locked.
+    const bool hasStorage = ! plugin && onOpenPetStorage != nullptr;
+   #else
+    constexpr bool hasStorage = false;
+   #endif
+    const int storageFull = hasStorage ? PinkXP::ui (82) + gap : 0;
     const bool full = w >= minPalette + 3 * gap + (hasPreset ? m.presetW : 0) + extraW
-                         + PinkXP::ui (plugin ? 118 : 180);
+                         + storageFull + PinkXP::ui (plugin ? 118 : 180);
+    const int storage = ! hasStorage ? 0 : full ? storageFull : juce::jmin (PinkXP::ui (30), w / 6) + gap;
     const bool overflow = ! full && (hasShare || hasWorkshop);
     const int auxiliary = (overflow || (! full && plugin)) ? juce::jmin (PinkXP::ui (30), w / 6) + gap : extraW;
     const int presetW = !hasPreset ? 0 : full ? m.presetW : juce::jmin (PinkXP::ui (w >= PinkXP::ui (320) ? 62 : 34), w / 4);
-    const int avail = juce::jmax (0, w - auxiliary - presetW - 2 * gap);
+    const int avail = juce::jmax (0, w - auxiliary - storage - presetW - 2 * gap);
     const int minColour = juce::jmin (PinkXP::ui (30), avail / 3);
     const int audioSpace = full ? juce::jmin (audioW, avail - minPalette)
                                 : juce::jmin (avail - minColour, PinkXP::ui (plugin ? 114 : (w >= PinkXP::ui (320) ? 174 : 105)));
@@ -5831,6 +5881,10 @@ void ModuleWorkspace::layoutFooter()
     if (full) toolbarDividerXs.push_back (tb.getX() + gap / 2);
     tb.removeFromLeft (gap);
     place (layoutPresetBox, presetW);
+   #if defined(Y2K_PETJAM_INTEGRATED)
+    if (storage > 0) tb.removeFromLeft (gap);
+    place (petStorageBtn_, storage > 0 ? storage - gap : 0);
+   #endif
     if (full && hasWorkshop) toolbarDividerXs.push_back (tb.getX() + gap / 2);
     tb.removeFromLeft (gap);
     place (toolbarOverflowBtn, overflow ? auxiliary - gap : 0);
@@ -5869,6 +5923,9 @@ void ModuleWorkspace::resized()
                  &themeBar, &layoutPresetBox, &toolbarOverflowBtn, &shareCardBtn,
                  &workshopBtn_, &pluginViewBtn_, &gainBtn })
             c->setVisible (false);
+       #if defined(Y2K_PETJAM_INTEGRATED)
+        petStorageBtn_.setVisible (false);
+       #endif
         setGainPopupVisible (false);
         hideBtn.setVisible (pureMeterMode_ && cornerShowRevealed_);
         if (hideBtn.isVisible())
@@ -12729,6 +12786,9 @@ void ModuleWorkspace::setExplicitSwResizeActive (bool active) noexcept
                  static_cast<juce::Component*> (&langBox),
                  static_cast<juce::Component*> (&workshopBtn_),
                  static_cast<juce::Component*> (&pluginViewBtn_),
+                #if defined(Y2K_PETJAM_INTEGRATED)
+                 static_cast<juce::Component*> (&petStorageBtn_),
+                #endif
                  static_cast<juce::Component*> (&layoutPresetBox),
                  static_cast<juce::Component*> (&wallpaperBtn),
                  static_cast<juce::Component*> (&stickBtn),

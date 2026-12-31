@@ -1,4 +1,5 @@
 #include "source/ui/UiPrefs.h"
+#include "source/PetJamProfile.h"
 
 #include <cstdlib>
 #include <mutex>
@@ -71,7 +72,7 @@ namespace y2k::prefs
 
     juce::File getPrefsFile()
     {
-        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+        auto dir = y2k::profile::appDataRoot();
        #if JUCE_MAC
         dir = dir.getChildFile ("Application Support");
        #endif

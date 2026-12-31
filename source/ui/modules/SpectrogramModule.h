@@ -149,6 +149,19 @@ public:
                  static_cast<float> (waterfallDispPx_.y) };
     }
     double getWaterfallColsScrolled() const noexcept { return waterfallColsScrolled_; }
+#if defined(Y2K_PETJAM_INTEGRATED)
+    Direction petJamDirection() const noexcept { return direction; }
+    // Message-thread sampling of the displayed ring. Age zero = newest.
+    float petJamLevel (float age, float row) const noexcept
+    {
+        if (rows < 1 || cols < 1 || gridData.size() != (size_t) rows * (size_t) cols)
+            return 0.f;
+        const float lag = warpAgeFromNewestU (1.f - age);
+        const int c = (writeCol + cols - 1 - juce::roundToInt (lag * (cols - 1))) % cols;
+        const int r = displayRow (juce::roundToInt (juce::jlimit (0.f, 1.f, row) * (rows - 1)));
+        return sampleRingElevation (r, c);
+    }
+#endif
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
     void onToyInteractionEnabledChanged (bool enabled) override;
